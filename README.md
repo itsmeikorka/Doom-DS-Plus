@@ -17,6 +17,10 @@ Doom DS Plus is a native dual-screen adaptation of **The Ultimate Doom** for the
 
 Version 1.0.0 was tested on physical RG DS Plus hardware with BananaOS 0.6.0.1.
 
+## Development Note
+
+Doom DS Plus was created by a non-programmer using AI-assisted development. All Doom DS Plus-specific code changes, build scripts and documentation were generated with AI under the maintainer's direction and iteratively validated through hands-on testing on physical RG DS Plus hardware.
+
 ## Installation
 
 1. Download `Doom-DS-Plus-1.0.0.zip` from the [Releases](../../releases) page.
