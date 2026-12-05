@@ -1,0 +1,416 @@
+--- a/src/i_video.c
++++ b/src/i_video.c
+@@ -65,11 +65,14 @@
+ #define DS_BOTTOM_DISPLAY 1
+ #define DS_BOTTOM_WIDTH 320
+ #define DS_BOTTOM_HEIGHT 240
++#define DS_BOTTOM_FRAME_HEIGHT 200
+ 
+ static SDL_Window *ds_bottom_window = NULL;
+ static SDL_Renderer *ds_bottom_renderer = NULL;
+ static SDL_Texture *ds_bottom_texture = NULL;
+-static Uint32 *ds_bottom_buffer = NULL;
++static pixel_t *ds_bottom_indexed_buffer = NULL;
++static Uint32 *ds_bottom_argb_buffer = NULL;
++static boolean ds_bottom_frame_ready = false;
+ 
+ // Window title
+ 
+@@ -325,67 +328,53 @@
+         ds_bottom_window = NULL;
+     }
+ 
+-    free(ds_bottom_buffer);
+-    ds_bottom_buffer = NULL;
++    free(ds_bottom_argb_buffer);
++    ds_bottom_argb_buffer = NULL;
++    free(ds_bottom_indexed_buffer);
++    ds_bottom_indexed_buffer = NULL;
+ }
+ 
+-static void I_DrawBottomDiagnostic(void)
++pixel_t *I_GetBottomBuffer(void)
+ {
+-    static const Uint32 colors[] =
+-    {
+-        0xffd02020, 0xffd08020, 0xffd0d020, 0xff20b040,
+-        0xff20b0c0, 0xff3050d0, 0xff8030c0, 0xffd03090
+-    };
+-    const int border = 8;
+-    const int pulse = (SDL_GetTicks() / 8) % DS_BOTTOM_WIDTH;
+-    int x;
+-    int y;
++    return ds_bottom_indexed_buffer;
++}
+ 
+-    for (y = 0; y < DS_BOTTOM_HEIGHT; ++y)
+-    {
+-        for (x = 0; x < DS_BOTTOM_WIDTH; ++x)
+-        {
+-            Uint32 color;
++void I_SetBottomFrameReady(boolean ready)
++{
++    ds_bottom_frame_ready = ready;
++}
+ 
+-            if (x < border || x >= DS_BOTTOM_WIDTH - border
+-             || y < border || y >= DS_BOTTOM_HEIGHT - border)
+-            {
+-                color = 0xffffffff;
+-            }
+-            else
+-            {
+-                const int bar = (x - border) * 8
+-                              / (DS_BOTTOM_WIDTH - border * 2);
+-                color = colors[bar];
++static void I_PresentBottomFrame(void)
++{
++    if (ds_bottom_renderer == NULL || ds_bottom_texture == NULL
++     || ds_bottom_indexed_buffer == NULL || ds_bottom_argb_buffer == NULL)
++    {
++        return;
++    }
+ 
+-                if (y == DS_BOTTOM_HEIGHT / 3
+-                 || y == (DS_BOTTOM_HEIGHT * 2) / 3)
+-                {
+-                    color = 0xff000000;
+-                }
+-            }
++    if (ds_bottom_frame_ready)
++    {
++        int i;
+ 
+-            if (x >= pulse - 1 && x <= pulse + 1)
+-            {
+-                color = 0xffffffff;
+-            }
++        for (i = 0; i < DS_BOTTOM_WIDTH * DS_BOTTOM_FRAME_HEIGHT; ++i)
++        {
++            const SDL_Color color = palette[ds_bottom_indexed_buffer[i]];
+ 
+-            ds_bottom_buffer[y * DS_BOTTOM_WIDTH + x] = color;
++            ds_bottom_argb_buffer[i] = 0xff000000
++                                     | ((Uint32) color.r << 16)
++                                     | ((Uint32) color.g << 8)
++                                     | color.b;
+         }
+     }
+-}
+-
+-static void I_PresentBottomDiagnostic(void)
+-{
+-    if (ds_bottom_renderer == NULL || ds_bottom_texture == NULL
+-     || ds_bottom_buffer == NULL)
++    else
+     {
+-        return;
++        memset(ds_bottom_argb_buffer, 0,
++               DS_BOTTOM_WIDTH * DS_BOTTOM_FRAME_HEIGHT
++             * sizeof(*ds_bottom_argb_buffer));
+     }
+ 
+-    I_DrawBottomDiagnostic();
+-    SDL_UpdateTexture(ds_bottom_texture, NULL, ds_bottom_buffer,
+-                      DS_BOTTOM_WIDTH * sizeof(*ds_bottom_buffer));
++    SDL_UpdateTexture(ds_bottom_texture, NULL, ds_bottom_argb_buffer,
++                      DS_BOTTOM_WIDTH * sizeof(*ds_bottom_argb_buffer));
+     SDL_RenderClear(ds_bottom_renderer);
+     SDL_RenderCopy(ds_bottom_renderer, ds_bottom_texture, NULL, NULL);
+     SDL_RenderPresent(ds_bottom_renderer);
+@@ -413,7 +402,7 @@
+                 SDL_GetError());
+     }
+ 
+-    ds_bottom_window = SDL_CreateWindow("Doom DS Plus lower diagnostic",
++    ds_bottom_window = SDL_CreateWindow("Doom DS Plus lower automap",
+         SDL_WINDOWPOS_CENTERED_DISPLAY(DS_BOTTOM_DISPLAY),
+         SDL_WINDOWPOS_CENTERED_DISPLAY(DS_BOTTOM_DISPLAY),
+         bounds.w, bounds.h, window_flags);
+@@ -445,15 +434,17 @@
+                                           SDL_PIXELFORMAT_ARGB8888,
+                                           SDL_TEXTUREACCESS_STREAMING,
+                                           DS_BOTTOM_WIDTH,
+-                                          DS_BOTTOM_HEIGHT);
++                                          DS_BOTTOM_FRAME_HEIGHT);
+     if (ds_bottom_texture == NULL)
+     {
+         I_Error("Doom DS Plus: cannot create lower texture: %s", SDL_GetError());
+     }
+ 
+-    ds_bottom_buffer = malloc(DS_BOTTOM_WIDTH * DS_BOTTOM_HEIGHT
+-                            * sizeof(*ds_bottom_buffer));
+-    if (ds_bottom_buffer == NULL)
++    ds_bottom_indexed_buffer = calloc(DS_BOTTOM_WIDTH * DS_BOTTOM_FRAME_HEIGHT,
++                                      sizeof(*ds_bottom_indexed_buffer));
++    ds_bottom_argb_buffer = calloc(DS_BOTTOM_WIDTH * DS_BOTTOM_FRAME_HEIGHT,
++                                   sizeof(*ds_bottom_argb_buffer));
++    if (ds_bottom_indexed_buffer == NULL || ds_bottom_argb_buffer == NULL)
+     {
+         I_Error("Doom DS Plus: cannot allocate lower framebuffer");
+     }
+@@ -468,9 +459,10 @@
+            output_w, output_h,
+            SDL_GetWindowDisplayIndex(ds_bottom_window),
+            info.name != NULL ? info.name : "unknown", info.flags,
+-           DS_BOTTOM_WIDTH, DS_BOTTOM_HEIGHT);
++           DS_BOTTOM_WIDTH, DS_BOTTOM_FRAME_HEIGHT);
+ 
+-    I_PresentBottomDiagnostic();
++    I_SetBottomFrameReady(false);
++    I_PresentBottomFrame();
+ }
+ 
+ void I_ShutdownGraphics(void)
+@@ -1098,7 +1090,7 @@
+ 
+     SDL_RenderPresent(renderer);
+ 
+-    I_PresentBottomDiagnostic();
++    I_PresentBottomFrame();
+ 
+     if (crispy->uncapped && !singletics)
+     {
+--- a/src/i_video.h
++++ b/src/i_video.h
+@@ -114,6 +114,11 @@
+ extern int usegamma;
+ extern pixel_t *I_VideoBuffer;
+ 
++// Doom DS Plus lower-screen framebuffer. The caller draws a complete
++// 320x200 paletted frame here and marks it ready for presentation.
++pixel_t *I_GetBottomBuffer(void);
++void I_SetBottomFrameReady(boolean ready);
++
+ extern int screen_width;
+ extern int screen_height;
+ extern int fullscreen;
+--- a/src/doom/am_map.c
++++ b/src/doom/am_map.c
+@@ -542,7 +542,7 @@
+ //
+ //
+ //
+-void AM_initVariables(void)
++static void AM_initVariablesInternal(boolean notify_statusbar)
+ {
+     static event_t st_notify = { ev_keyup, AM_MSGENTERED, 0, 0 };
+ 
+@@ -575,8 +575,17 @@
+     old_m_w = m_w;
+     old_m_h = m_h;
+ 
+-    // inform the status bar of the change
+-    ST_Responder(&st_notify);
++    // The permanent lower-screen map must not switch status-bar state.
++    if (notify_statusbar)
++    {
++        ST_Responder(&st_notify);
++    }
++
++}
++
++void AM_initVariables(void)
++{
++    AM_initVariablesInternal(true);
+ 
+ }
+ 
+@@ -708,6 +717,9 @@
+ //
+ // [crispy] moved here for extended savegames
+ static int lastlevel = -1, lastepisode = -1;
++static boolean ds_automapactive = false;
++static int ds_lastlevel = -1, ds_lastepisode = -1;
++
+ void AM_Start (void)
+ {
+     if (!stopped) AM_Stop();
+@@ -722,6 +734,31 @@
+     AM_loadPics();
+ }
+ 
++// Doom DS Plus: initialize the always-on lower-screen map without changing
++// normal automap state and without sending AM_MSGENTERED to the status bar.
++void AM_DSStart (void)
++{
++    if (ds_automapactive
++     && ds_lastlevel == gamemap && ds_lastepisode == gameepisode)
++    {
++        return;
++    }
++
++    ds_automapactive = false;
++    AM_LevelInit(false);
++    AM_initVariablesInternal(false);
++    automapactive = false;
++    followplayer = 1;
++    ds_lastlevel = gamemap;
++    ds_lastepisode = gameepisode;
++    ds_automapactive = true;
++}
++
++void AM_DSStop (void)
++{
++    ds_automapactive = false;
++}
++
+ // [crispy] reset IDDT cheat when re-starting map during demo recording
+ void AM_ResetIDDTcheat (void)
+ {
+@@ -1124,6 +1161,22 @@
+ 
+ }
+ 
++void AM_DSTicker (void)
++{
++    boolean saved_automapactive;
++
++    if (!ds_automapactive)
++    {
++        return;
++    }
++
++    saved_automapactive = automapactive;
++    followplayer = 1;
++    automapactive = true;
++    AM_Ticker();
++    automapactive = saved_automapactive;
++}
++
+ 
+ //
+ // Clear automap frame buffer.
+@@ -2158,6 +2211,26 @@
+ 
+ }
+ 
++void AM_DSDrawer (void)
++{
++    boolean saved_automapactive;
++    boolean saved_overlay;
++
++    if (!ds_automapactive)
++    {
++        return;
++    }
++
++    saved_automapactive = automapactive;
++    saved_overlay = crispy->automapoverlay;
++    followplayer = 1;
++    automapactive = true;
++    crispy->automapoverlay = false;
++    AM_Drawer();
++    crispy->automapoverlay = saved_overlay;
++    automapactive = saved_automapactive;
++}
++
+ // [crispy] extended savegames
+ void AM_GetMarkPoints (int *n, long *p)
+ {
+--- a/src/doom/am_map.h
++++ b/src/doom/am_map.h
+@@ -38,6 +38,13 @@
+ // called instead of view drawer if automap active.
+ void AM_Drawer (void);
+ 
++// Doom DS Plus permanent lower-screen map. These functions deliberately do
++// not activate the normal upper-screen automap or send status-bar messages.
++void AM_DSStart (void);
++void AM_DSStop (void);
++void AM_DSTicker (void);
++void AM_DSDrawer (void);
++
+ // Called to force the automap to quit
+ // if the level is completed while it is up.
+ void AM_Stop (void);
+--- a/src/doom/g_game.c
++++ b/src/doom/g_game.c
+@@ -648,19 +648,27 @@
+     }
+ 
+     if (gamekeydown[key_strafeleft] || gamekeydown[key_alt_strafeleft] // [crispy] add key_alt_*
+-     || joybuttons[joybstrafeleft]
+      || mousebuttons[mousebstrafeleft])
+     {
+         side -= sidemove[speed];
+     }
+ 
+     if (gamekeydown[key_straferight] || gamekeydown[key_alt_straferight] // [crispy] add key_alt_*
+-     || joybuttons[joybstraferight]
+      || mousebuttons[mousebstraferight])
+     {
+         side += sidemove[speed]; 
+     }
+ 
++    // Doom DS Plus: the shoulder buttons are dedicated digital turning.
++    if (joybuttons[joybstrafeleft])
++    {
++        angle += angleturn[tspeed];
++    }
++    if (joybuttons[joybstraferight])
++    {
++        angle -= angleturn[tspeed];
++    }
++
+     if (use_analog && joystrafemove)
+     {
+         joystrafemove = joystrafemove * joystick_move_sensitivity / 10;
+@@ -1579,6 +1587,7 @@
+ 	P_Ticker (); 
+ 	ST_Ticker (); 
+ 	AM_Ticker (); 
++	AM_DSTicker ();
+ 	HU_Ticker ();            
+ 	break; 
+ 	 
+--- a/src/doom/d_main.c
++++ b/src/doom/d_main.c
+@@ -164,6 +164,37 @@
+ // wipegamestate can be set to -1 to force a wipe on the next draw
+ gamestate_t     wipegamestate = GS_DEMOSCREEN;
+ 
++static void D_DrawBottomScreen(void)
++{
++    pixel_t *top_buffer = I_VideoBuffer;
++    pixel_t *bottom_buffer = I_GetBottomBuffer();
++
++    if (bottom_buffer == NULL)
++    {
++        return;
++    }
++
++    I_VideoBuffer = bottom_buffer;
++    V_UseBuffer(bottom_buffer);
++    memset(bottom_buffer, 0,
++           SCREENWIDTH * SCREENHEIGHT * sizeof(*bottom_buffer));
++
++    if (gamestate == GS_LEVEL && gametic)
++    {
++        AM_DSStart();
++        AM_DSDrawer();
++        I_SetBottomFrameReady(true);
++    }
++    else
++    {
++        AM_DSStop();
++        I_SetBottomFrameReady(false);
++    }
++
++    I_VideoBuffer = top_buffer;
++    V_RestoreBuffer();
++}
++
+ boolean D_Display (void)
+ {
+     static  boolean		viewactivestate = false;
+@@ -318,6 +349,8 @@
+ 	inhelpscreensstate = true;
+     }
+ 
++    D_DrawBottomScreen();
++
+     // [crispy] draw neither pause pic nor menu when taking a clean screenshot
+     if (crispy->cleanscreenshot)
+     {
+

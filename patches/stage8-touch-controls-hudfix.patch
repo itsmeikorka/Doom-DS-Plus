@@ -1,0 +1,280 @@
+--- a/src/i_video.c
++++ b/src/i_video.c
+@@ -43,6 +43,7 @@
+ #include "i_video.h"
+ #include "m_argv.h"
+ #include "m_config.h"
++#include "m_controls.h"
+ #include "m_misc.h"
+ #include "tables.h"
+ #include "v_diskicon.h"
+@@ -70,6 +71,7 @@
+ static pixel_t *ds_bottom_indexed_buffer = NULL;
+ static Uint32 *ds_bottom_argb_buffer = NULL;
+ static boolean ds_bottom_frame_ready = false;
++static boolean ds_bottom_touch_buttons_active = false;
+ static int ds_bottom_frame_width = 0;
+ static int ds_bottom_frame_height = 0;
+ static Uint32 ds_performance_last_ticks = 0;
+@@ -345,6 +347,59 @@
+     ds_bottom_frame_ready = ready;
+ }
+ 
++void I_SetBottomTouchButtonsActive(boolean active)
++{
++    ds_bottom_touch_buttons_active = active;
++}
++
++static void I_HandleBottomTouch(const SDL_TouchFingerEvent *touch)
++{
++    event_t event;
++    int x;
++    int y;
++    int key = 0;
++
++    if (!ds_bottom_touch_buttons_active || ds_bottom_window == NULL
++     || (touch->windowID != 0
++      && touch->windowID != SDL_GetWindowID(ds_bottom_window)))
++    {
++        return;
++    }
++
++    x = (int) (touch->x * SCREENWIDTH);
++    y = (int) (touch->y * SCREENHEIGHT);
++
++    if (y >= DS_TOUCH_BUTTON_MARGIN_Y
++     && y < DS_TOUCH_BUTTON_MARGIN_Y + DS_TOUCH_BUTTON_HEIGHT)
++    {
++        if (x >= DS_TOUCH_PREV_X
++         && x < DS_TOUCH_PREV_X + DS_TOUCH_BUTTON_WIDTH)
++        {
++            key = key_prevweapon;
++        }
++        else if (x >= DS_TOUCH_NEXT_X
++              && x < DS_TOUCH_NEXT_X + DS_TOUCH_BUTTON_WIDTH)
++        {
++            key = key_nextweapon;
++        }
++    }
++
++    if (key == 0)
++    {
++        return;
++    }
++
++    memset(&event, 0, sizeof(event));
++    event.type = ev_keydown;
++    event.data1 = key;
++    D_PostEvent(&event);
++    event.type = ev_keyup;
++    D_PostEvent(&event);
++
++    printf("Doom DS Plus lower touch: %s x=%d y=%d\n",
++           key == key_prevweapon ? "previous weapon" : "next weapon", x, y);
++}
++
+ static void I_PresentBottomFrame(void)
+ {
+     if (ds_bottom_renderer == NULL || ds_bottom_texture == NULL
+@@ -702,6 +757,10 @@
+                 }
+                 break;
+ 
++            case SDL_FINGERDOWN:
++                I_HandleBottomTouch(&sdlevent.tfinger);
++                break;
++
+             case SDL_QUIT:
+                 if (screensaver_mode)
+                 {
+@@ -2018,6 +2077,8 @@
+ 
+     SetSDLVideoDriver();
+ 
++    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
++
+     if (SDL_Init(SDL_INIT_VIDEO) < 0) 
+     {
+         I_Error("Failed to initialize video: %s", SDL_GetError());
+--- a/src/i_video.h
++++ b/src/i_video.h
+@@ -118,6 +118,16 @@
+ // 320x200 paletted frame here and marks it ready for presentation.
+ pixel_t *I_GetBottomBuffer(void);
+ void I_SetBottomFrameReady(boolean ready);
++void I_SetBottomTouchButtonsActive(boolean active);
++
++// Finger-sized weapon buttons drawn over the lower-screen automap.
++#define DS_TOUCH_BUTTON_MARGIN_X (SCREENWIDTH / 40)
++#define DS_TOUCH_BUTTON_MARGIN_Y (SCREENHEIGHT / 40)
++#define DS_TOUCH_BUTTON_WIDTH    (SCREENWIDTH / 4)
++#define DS_TOUCH_BUTTON_HEIGHT   (SCREENHEIGHT / 6)
++#define DS_TOUCH_PREV_X          DS_TOUCH_BUTTON_MARGIN_X
++#define DS_TOUCH_NEXT_X          (SCREENWIDTH - DS_TOUCH_BUTTON_MARGIN_X \
++                                - DS_TOUCH_BUTTON_WIDTH)
+ 
+ extern int screen_width;
+ extern int screen_height;
+--- a/src/doom/am_map.c
++++ b/src/doom/am_map.c
+@@ -719,6 +719,9 @@
+ static int lastlevel = -1, lastepisode = -1;
+ static boolean ds_automapactive = false;
+ static int ds_lastlevel = -1, ds_lastepisode = -1;
++static fixed_t ds_base_scale_mtof;
++static int ds_zoom_level;
++static boolean ds_zoom_button_down;
+ 
+ void AM_Start (void)
+ {
+@@ -749,6 +752,9 @@
+     AM_initVariablesInternal(false);
+     automapactive = false;
+     followplayer = 1;
++    ds_base_scale_mtof = scale_mtof;
++    ds_zoom_level = 0;
++    ds_zoom_button_down = false;
+     ds_lastlevel = gamemap;
+     ds_lastepisode = gameepisode;
+     ds_automapactive = true;
+@@ -757,6 +763,32 @@
+ void AM_DSStop (void)
+ {
+     ds_automapactive = false;
++    ds_zoom_button_down = false;
++}
++
++static void AM_DSCycleZoom(void)
++{
++    fixed_t zoom_factor;
++
++    ds_zoom_level = (ds_zoom_level + 1) % 3;
++    zoom_factor = ds_zoom_level == 1 ? FRACUNIT * 3 / 2
++                : ds_zoom_level == 2 ? FRACUNIT * 2
++                                     : FRACUNIT;
++    scale_mtof = FixedMul(ds_base_scale_mtof, zoom_factor);
++
++    if (scale_mtof < min_scale_mtof)
++    {
++        scale_mtof = min_scale_mtof;
++    }
++    else if (scale_mtof > max_scale_mtof)
++    {
++        scale_mtof = max_scale_mtof;
++    }
++
++    scale_ftom = FixedDiv(FRACUNIT, scale_mtof);
++    AM_activateNewScale();
++    printf("Doom DS Plus lower automap zoom: level=%d scale=%d\n",
++           ds_zoom_level, scale_mtof);
+ }
+ 
+ // [crispy] reset IDDT cheat when re-starting map during demo recording
+@@ -820,7 +852,26 @@
+ 
+     rc = false;
+ 
+-    if (ev->type == ev_joystick && joybautomap >= 0
++    // Select controls only the persistent lower map while a level is active.
++    // Edge detection makes one press advance exactly one zoom step.
++    if (ev->type == ev_joystick && ds_automapactive && joybautomap >= 0)
++    {
++        boolean pressed = (ev->data1 & (1 << joybautomap)) != 0;
++
++        if (pressed && !ds_zoom_button_down)
++        {
++            ds_zoom_button_down = true;
++            AM_DSCycleZoom();
++            return true;
++        }
++
++        if (!pressed)
++        {
++            ds_zoom_button_down = false;
++        }
++    }
++
++    if (ev->type == ev_joystick && !ds_automapactive && joybautomap >= 0
+         && (ev->data1 & (1 << joybautomap)) != 0)
+     {
+         joywait = I_GetTime() + 5;
+--- a/src/doom/d_main.c
++++ b/src/doom/d_main.c
+@@ -165,6 +165,48 @@
+ // wipegamestate can be set to -1 to force a wipe on the next draw
+ gamestate_t     wipegamestate = GS_DEMOSCREEN;
+ 
++static void D_DrawBottomTouchButton(int x, const char *label)
++{
++    static int fill_color = -1;
++    static int border_color = -1;
++    int logical_x;
++    int logical_y;
++    int text_width = 0;
++    int i;
++
++    if (fill_color < 0)
++    {
++        fill_color = I_GetPaletteIndex(64, 0, 0);
++        border_color = I_GetPaletteIndex(208, 160, 64);
++    }
++
++    V_DrawFilledBox(x, DS_TOUCH_BUTTON_MARGIN_Y,
++                    DS_TOUCH_BUTTON_WIDTH, DS_TOUCH_BUTTON_HEIGHT,
++                    fill_color);
++    V_DrawBox(x, DS_TOUCH_BUTTON_MARGIN_Y,
++              DS_TOUCH_BUTTON_WIDTH, DS_TOUCH_BUTTON_HEIGHT,
++              border_color);
++
++    for (i = 0; label[i] != '\0'; ++i)
++    {
++        text_width += SHORT(hu_font[label[i] - HU_FONTSTART]->width);
++    }
++
++    logical_x = (x + DS_TOUCH_BUTTON_WIDTH / 2) >> crispy->hires;
++    logical_x -= text_width / 2;
++    logical_y = (DS_TOUCH_BUTTON_MARGIN_Y + DS_TOUCH_BUTTON_HEIGHT / 2)
++              >> crispy->hires;
++    logical_y -= SHORT(hu_font[0]->height) / 2;
++
++    for (i = 0; label[i] != '\0'; ++i)
++    {
++        patch_t *letter = hu_font[label[i] - HU_FONTSTART];
++
++        V_DrawPatchDirect(logical_x, logical_y, letter);
++        logical_x += SHORT(letter->width);
++    }
++}
++
+ static void D_DrawBottomScreen(void)
+ {
+     pixel_t *top_buffer = I_VideoBuffer;
+@@ -180,14 +222,17 @@
+ 
+     if (gamestate == GS_LEVEL && gametic)
+     {
++        I_SetBottomTouchButtonsActive(true);
+         AM_DSStart();
+         AM_DSDrawer();
+         // Draw the original WAD status bar below the map. V_UseBuffer above
+         // ensures ST_Drawer and its backing-buffer restore target the lower
+         // framebuffer, never the upper game frame.
+-        // Preserve unchanged status-bar pixels and let ST_Drawer update only
+-        // the widgets that changed after its initial full refresh.
+-        ST_Drawer(false, false);
++        // Force the WAD status-bar backing patch onto this framebuffer every
++        // frame: the upper HUD owns ST_Drawer's shared first-refresh state.
++        ST_Drawer(false, true);
++        D_DrawBottomTouchButton(DS_TOUCH_PREV_X, "PREV");
++        D_DrawBottomTouchButton(DS_TOUCH_NEXT_X, "NEXT");
+         I_SetBottomFrameReady(true);
+     }
+     else
+@@ -198,6 +243,7 @@
+         int logical_width = SCREENWIDTH >> crispy->hires;
+         int logical_height = SCREENHEIGHT >> crispy->hires;
+ 
++        I_SetBottomTouchButtonsActive(false);
+         AM_DSStop();
+         memset(bottom_buffer, 0,
+                SCREENWIDTH * SCREENHEIGHT * sizeof(*bottom_buffer));

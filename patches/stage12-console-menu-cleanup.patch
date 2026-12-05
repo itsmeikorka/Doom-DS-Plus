@@ -1,0 +1,198 @@
+diff --git a/src/doom/d_englsh.h b/src/doom/d_englsh.h
+--- a/src/doom/d_englsh.h
++++ b/src/doom/d_englsh.h
+@@ -35,7 +35,7 @@
+ //	M_Menu.C
+ //
+ #define PRESSKEY 	"press a key."
+-#define PRESSYN 	"press y or n."
++#define PRESSYN 	"press A to confirm\nor B to cancel."
+ #define QUITMSG	"are you sure you want to\nquit this great game?"
+ #define LOADNET 	"you can't do load while in a net game!\n\n"PRESSKEY
+ #define QLOADNET	"you can't quickload during a netgame!\n\n"PRESSKEY
+diff --git a/src/doom/m_menu.c b/src/doom/m_menu.c
+--- a/src/doom/m_menu.c
++++ b/src/doom/m_menu.c
+@@ -394,13 +394,10 @@ enum
+     endgame,
+     messages,
+     detail,
+-    scrnsize,
+-    option_empty1,
+-    mousesens,
+     soundvol,
+     crispness, // [crispy] Crispness menu
+     opt_end
+@@ -410,9 +407,6 @@ menuitem_t OptionsMenu[]=
+     {1,"M_ENDGAM",	M_EndGame,'e', "End Game"},
+     {3,"M_MESSG",	M_ChangeMessages,'m', "Messages: "},
+     {3,"M_DETAIL",	M_ChangeDetail,'g', "Graphic Detail: "},
+-    {2,"M_SCRNSZ",	M_SizeDisplay,'s', "Screen Size"},
+-    {-1,"",0,'\0'},
+-    {1,"M_MSENS",	M_Mouse,'m', "Mouse Sensitivity"}, // [crispy] mouse sensitivity menu
+     {1,"M_SVOL",	M_Sound,'s', "Sound Volume"},
+     {1,"M_CRISPY",	M_CrispnessCur,'c', "Crispness"} // [crispy] Crispness menu
+ };
+@@ -462,12 +456,9 @@ enum
+ {
+     crispness_sep_rendering,
+-    crispness_hires,
+-    crispness_widescreen,
+     crispness_uncapped,
+     crispness_fpslimit,
+     crispness_vsync,
+-    crispness_smoothscaling,
+     crispness_sep_rendering_,
+ 
+     crispness_sep_visual,
+@@ -487,12 +478,9 @@ static menuitem_t Crispness1Menu[]=
+ {
+     {-1,"",0,'\0'},
+-    {3,"",	M_CrispyToggleHires,'h'},
+-    {3,"",	M_CrispyToggleWidescreen,'w'},
+     {3,"",	M_CrispyToggleUncapped,'u'},
+     {4,"",	M_CrispyToggleFpsLimit,'f'},
+     {3,"",	M_CrispyToggleVsync,'v'},
+-    {3,"",	M_CrispyToggleSmoothScaling,'s'},
+     {-1,"",0,'\0'},
+     {-1,"",0,'\0'},
+     {3,"",	M_CrispyToggleColoredhud,'c'},
+@@ -528,10 +516,6 @@ enum
+     crispness_sep_navigational,
+     crispness_extautomap,
+     crispness_smoothmap,
+-    crispness_automapstats,
+-    crispness_statsformat,
+-    crispness_leveltime,
+-    crispness_playercoords,
+     crispness_secretmessage,
+     crispness_sep_navigational_,
+ 
+@@ -549,10 +533,6 @@ static menuitem_t Crispness2Menu[]=
+     {-1,"",0,'\0'},
+     {3,"",	M_CrispyToggleExtAutomap,'e'},
+     {3,"",	M_CrispyToggleSmoothMap,'m'},
+-    {3,"",	M_CrispyToggleAutomapstats,'s'},
+-    {3,"",	M_CrispyToggleStatsFormat,'f'},
+-    {3,"",	M_CrispyToggleLeveltime,'l'},
+-    {3,"",	M_CrispyTogglePlayerCoords,'p'},
+     {3,"",	M_CrispyToggleSecretmessage,'s'},
+     {-1,"",0,'\0'},
+     {1,"",	M_CrispnessNext,'n'},
+@@ -574,14 +554,13 @@ enum
+ {
+     crispness_sep_tactical,
+-    crispness_freelook,
+-    crispness_mouselook,
+     crispness_bobfactor,
+     crispness_centerweapon,
+     crispness_pitch,
+     crispness_neghealth,
+     crispness_defaultskill,
++    crispness_overunder_ds,
+     crispness_sep_tactical_,
+ 
+     crispness_sep_crosshair,
+@@ -598,13 +577,12 @@ static menuitem_t Crispness3Menu[]=
+ {
+     {-1,"",0,'\0'},
+-    {3,"",	M_CrispyToggleFreelook,'a'},
+-    {3,"",	M_CrispyToggleMouseLook,'p'},
+     {3,"",	M_CrispyToggleBobfactor,'p'},
+     {3,"",	M_CrispyToggleCenterweapon,'c'},
+     {3,"",	M_CrispyTogglePitch,'w'},
+     {3,"",	M_CrispyToggleNeghealth,'n'},
+     {3,"",	M_CrispyToggleDefaultSkill,'d'},
++    {3,"",	M_CrispyToggleOverunder,'w'},
+     {-1,"",0,'\0'},
+     {-1,"",0,'\0'},
+     {3,"",	M_CrispyToggleCrosshair,'d'},
+@@ -678,7 +656,6 @@ static menu_t *CrispnessMenus[] =
+ 	&Crispness1Def,
+ 	&Crispness2Def,
+ 	&Crispness3Def,
+-	&Crispness4Def,
+ };
+ 
+ static int crispness_cur;
+@@ -1429,15 +1406,6 @@ void M_DrawOptions(void)
+                 showMessages ? "On" : "Off");
+     }
+ 
+-// [crispy] mouse sensitivity menu
+-/*
+-    M_DrawThermo(OptionsDef.x, OptionsDef.y + LINEHEIGHT * (mousesens + 1),
+-		 10, mouseSensitivity);
+-*/
+-
+-    M_DrawThermo(OptionsDef.x,OptionsDef.y+LINEHEIGHT*(scrnsize+1),
+-		 9 + (crispy->widescreen ? 6 : 3),screenSize); // [crispy] Crispy HUD
+ }
+ 
+ // [crispy] mouse sensitivity menu
+@@ -1560,15 +1528,12 @@ static void M_DrawCrispness1(void)
+ {
+     M_DrawCrispnessBackground();
+ 
+-    M_DrawCrispnessHeader("Crispness 1/4");
++    M_DrawCrispnessHeader("Crispness 1/3");
+ 
+     M_DrawCrispnessSeparator(crispness_sep_rendering, "Rendering");
+-    M_DrawCrispnessItem(crispness_hires, "High Resolution Rendering", crispy->hires, true);
+-    M_DrawCrispnessMultiItem(crispness_widescreen, "Aspect Ratio", multiitem_widescreen, crispy->widescreen, aspect_ratio_correct == 1);
+     M_DrawCrispnessItem(crispness_uncapped, "Uncapped Framerate", crispy->uncapped, true);
+     M_DrawCrispnessNumericItem(crispness_fpslimit, "Framerate Limit", crispy->fpslimit, "None", crispy->uncapped, "35");
+     M_DrawCrispnessItem(crispness_vsync, "Enable VSync", crispy->vsync, !force_software_renderer);
+-    M_DrawCrispnessItem(crispness_smoothscaling, "Smooth Pixel Scaling", crispy->smoothscaling, !force_software_renderer);
+ 
+     M_DrawCrispnessSeparator(crispness_sep_visual, "Visual");
+     M_DrawCrispnessMultiItem(crispness_coloredhud, "Colorize HUD Elements", multiitem_coloredhud, crispy->coloredhud, true);
+@@ -1588,7 +1553,7 @@ static void M_DrawCrispness2(void)
+ {
+     M_DrawCrispnessBackground();
+ 
+-    M_DrawCrispnessHeader("Crispness 2/4");
++    M_DrawCrispnessHeader("Crispness 2/3");
+ 
+     M_DrawCrispnessSeparator(crispness_sep_audible, "Audible");
+     M_DrawCrispnessItem(crispness_soundfull, "Play sounds in full length", crispy->soundfull, true);
+@@ -1599,10 +1564,6 @@ static void M_DrawCrispness2(void)
+     M_DrawCrispnessSeparator(crispness_sep_navigational, "Navigational");
+     M_DrawCrispnessItem(crispness_extautomap, "Extended Automap colors", crispy->extautomap, true);
+     M_DrawCrispnessItem(crispness_smoothmap, "Smooth automap lines", crispy->smoothmap, true);
+-    M_DrawCrispnessMultiItem(crispness_automapstats, "Show Level Stats", multiitem_widgets, crispy->automapstats, true);
+-    M_DrawCrispnessMultiItem(crispness_statsformat, "Level Stats Format", multiitem_statsformat, crispy->statsformat, crispy->automapstats);
+-    M_DrawCrispnessMultiItem(crispness_leveltime, "Show Level Time", multiitem_widgets, crispy->leveltime, true);
+-    M_DrawCrispnessMultiItem(crispness_playercoords, "Show Player Coords", multiitem_widgets, crispy->playercoords, true);
+     M_DrawCrispnessMultiItem(crispness_secretmessage, "Report Revealed Secrets", multiitem_secretmessage, crispy->secretmessage, true);
+ 
+     M_DrawCrispnessGoto(crispness2_next, "Next Page >");
+@@ -1616,13 +1577,12 @@ static void M_DrawCrispness3(void)
+ {
+     M_DrawCrispnessBackground();
+ 
+-    M_DrawCrispnessHeader("Crispness 3/4");
++    M_DrawCrispnessHeader("Crispness 3/3");
+ 
+     M_DrawCrispnessSeparator(crispness_sep_tactical, "Tactical");
+ 
+-    M_DrawCrispnessMultiItem(crispness_freelook, "Allow Free Look", multiitem_freelook, crispy->freelook, true);
+-    M_DrawCrispnessItem(crispness_mouselook, "Permanent Mouse Look", crispy->mouselook, true);
+     M_DrawCrispnessMultiItem(crispness_bobfactor, "Player View/Weapon Bobbing", multiitem_bobfactor, crispy->bobfactor, true);
+     M_DrawCrispnessMultiItem(crispness_centerweapon, "Weapon Attack Alignment", multiitem_centerweapon, crispy->centerweapon, crispy->bobfactor != BOBFACTOR_OFF);
+     M_DrawCrispnessItem(crispness_pitch, "Weapon Recoil Pitch", crispy->pitch, true);
+     M_DrawCrispnessItem(crispness_neghealth, "Negative Player Health", crispy->neghealth, true);
+     M_DrawCrispnessMultiItem(crispness_defaultskill, "Default Difficulty", multiitem_difficulties, crispy->defaultskill, true);
++    M_DrawCrispnessItem(crispness_overunder_ds, "Walk over/under Monsters", crispy->overunder, crispy->singleplayer);
+ 
+     M_DrawCrispnessSeparator(crispness_sep_crosshair, "Crosshair");
+ 
+@@ -1633,7 +1593,7 @@ static void M_DrawCrispness3(void)
+     M_DrawCrispnessItem(crispness_crosshairhealth, "Color indicates Health", crispy->crosshairhealth, crispy->crosshair);
+     M_DrawCrispnessItem(crispness_crosshairtarget, "Highlight on target", crispy->crosshairtarget, crispy->crosshair);
+ 
+-    M_DrawCrispnessGoto(crispness3_next, "Next Page >");
++    M_DrawCrispnessGoto(crispness3_next, "First Page >");
+     M_DrawCrispnessGoto(crispness3_prev, "< Prev Page");
+ 
+     dp_translation = NULL;

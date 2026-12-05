@@ -1,0 +1,86 @@
+--- a/src/d_event.h
++++ b/src/d_event.h
+@@ -63,6 +63,10 @@
+     //    data6: Dpad and analog stick direction.
+     ev_joystick,
+ 
++    // Doom DS Plus lower-screen weapon selector.
++    //    data1: -1 for previous, +1 for next available weapon.
++    ev_doomds_weapon,
++
+     // Quit event. Triggered when the user clicks the "close" button
+     // to terminate the application.
+     ev_quit
+--- a/src/i_video.c
++++ b/src/i_video.c
+@@ -43,7 +43,6 @@
+ #include "i_video.h"
+ #include "m_argv.h"
+ #include "m_config.h"
+-#include "m_controls.h"
+ #include "m_misc.h"
+ #include "tables.h"
+ #include "v_diskicon.h"
+@@ -359,7 +358,7 @@
+                                             Uint32 device_id)
+ {
+     event_t event;
+-    int key = 0;
++    int direction = 0;
+ 
+     if (!ds_bottom_touch_buttons_active || ds_bottom_window == NULL)
+     {
+@@ -372,16 +371,16 @@
+         if (x >= DS_TOUCH_PREV_X
+          && x < DS_TOUCH_PREV_X + DS_TOUCH_BUTTON_WIDTH)
+         {
+-            key = key_prevweapon;
++            direction = -1;
+         }
+         else if (x >= DS_TOUCH_NEXT_X
+               && x < DS_TOUCH_NEXT_X + DS_TOUCH_BUTTON_WIDTH)
+         {
+-            key = key_nextweapon;
++            direction = 1;
+         }
+     }
+ 
+-    if (key == 0)
++    if (direction == 0)
+     {
+         printf("Doom DS Plus lower pointer: source=%s window=%u device=%u x=%d y=%d hit=none\n",
+                source, window_id, device_id, x, y);
+@@ -389,15 +388,13 @@
+     }
+ 
+     memset(&event, 0, sizeof(event));
+-    event.type = ev_keydown;
+-    event.data1 = key;
+-    D_PostEvent(&event);
+-    event.type = ev_keyup;
++    event.type = ev_doomds_weapon;
++    event.data1 = direction;
+     D_PostEvent(&event);
+ 
+     printf("Doom DS Plus lower pointer: source=%s window=%u device=%u x=%d y=%d hit=%s\n",
+            source, window_id, device_id, x, y,
+-           key == key_prevweapon ? "previous weapon" : "next weapon");
++           direction < 0 ? "previous weapon" : "next weapon");
+     return true;
+ }
+ 
+--- a/src/doom/g_game.c
++++ b/src/doom/g_game.c
+@@ -1286,6 +1286,12 @@
+     // If the next/previous weapon keys are pressed, set the next_weapon
+     // variable to change weapons when the next ticcmd is generated.
+ 
++    if (ev->type == ev_doomds_weapon)
++    {
++        next_weapon = ev->data1 < 0 ? -1 : 1;
++        return true;
++    }
++
+     if (ev->type == ev_keydown && ev->data1 == key_prevweapon)
+     {
+         next_weapon = -1;

@@ -1,0 +1,43 @@
+# Proprietary game data
+*.wad
+*.WAD
+wad/
+
+# Generated packages and release archives
+package/
+package_*/
+package-final/
+release_source/
+dist/
+*.zip
+*.tar.gz
+
+# Local previews and runtime data
+preview/
+screenshots/
+saves/
+*.log
+
+# Build and editor files
+build/
+.cache/
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+
+# Local Codex workflow instructions
+AGENTS.md
+.git-*-backup/
+
+# Internal development history kept locally
+PLAN.md
+PROGRESS.md
+BUILD.md
+release/
+src/
+scripts/build_*.sh
+scripts/release_1.0.0.sh
+scripts/render_rc11_preview.py
+scripts/verify_source_1.0.0.sh
+

@@ -1,0 +1,163 @@
+--- a/src/i_joystick.c
++++ b/src/i_joystick.c
+@@ -425,20 +425,9 @@
+         axis_values[SDL_CONTROLLER_AXIS_RIGHTX] = 0;
+         axis_values[SDL_CONTROLLER_AXIS_RIGHTY] = 0;
+ 
+-        // Doom DS Plus: the RG DS Plus has one analog stick. Mirror the
+-        // D-pad onto the left stick axes so either control can be used for
+-        // movement without an external keyboard mapper.
+-        if (SDL_GameControllerGetButton(gamepad,
+-                                        SDL_CONTROLLER_BUTTON_DPAD_LEFT))
+-        {
+-            axis_values[SDL_CONTROLLER_AXIS_LEFTX] = -32767;
+-        }
+-        else if (SDL_GameControllerGetButton(gamepad,
+-                                             SDL_CONTROLLER_BUTTON_DPAD_RIGHT))
+-        {
+-            axis_values[SDL_CONTROLLER_AXIS_LEFTX] = 32767;
+-        }
+-
++        // Doom DS Plus: D-pad up/down duplicates forward/back on the real
++        // left stick. D-pad left/right remains available as buttons so the
++        // game can use it for digital strafing while left-stick X turns.
+         if (SDL_GameControllerGetButton(gamepad,
+                                         SDL_CONTROLLER_BUTTON_DPAD_UP))
+         {
+--- a/src/i_video.c
++++ b/src/i_video.c
+@@ -72,6 +72,8 @@
+ static boolean ds_bottom_frame_ready = false;
+ static int ds_bottom_frame_width = 0;
+ static int ds_bottom_frame_height = 0;
++static Uint32 ds_performance_last_ticks = 0;
++static unsigned int ds_performance_frames = 0;
+ 
+ // Window title
+ 
+@@ -379,6 +381,33 @@
+     SDL_RenderPresent(ds_bottom_renderer);
+ }
+ 
++static void I_LogDSPerformance(void)
++{
++    Uint32 now = SDL_GetTicks();
++
++    if (ds_performance_last_ticks == 0)
++    {
++        ds_performance_last_ticks = now;
++        ds_performance_frames = 0;
++        return;
++    }
++
++    ++ds_performance_frames;
++
++    if (now - ds_performance_last_ticks >= 5000)
++    {
++        const Uint32 elapsed = now - ds_performance_last_ticks;
++        const unsigned int fps10 = ds_performance_frames * 10000 / elapsed;
++
++        printf("Doom DS Plus performance: presented=%u.%u fps engine=%d fps upper=%dx%d lower=%dx%d\n",
++               fps10 / 10, fps10 % 10, crispy->fps,
++               SCREENWIDTH, SCREENHEIGHT,
++               ds_bottom_frame_width, ds_bottom_frame_height);
++        ds_performance_last_ticks = now;
++        ds_performance_frames = 0;
++    }
++}
++
+ static void I_InitBottomOutput(void)
+ {
+     SDL_Rect bounds;
+@@ -1096,6 +1125,7 @@
+     SDL_RenderPresent(renderer);
+ 
+     I_PresentBottomFrame();
++    I_LogDSPerformance();
+ 
+     if (crispy->uncapped && !singletics)
+     {
+--- a/src/doom/g_game.c
++++ b/src/doom/g_game.c
+@@ -243,6 +243,11 @@
+ static int      joylook; // [crispy]
+ static boolean  joyarray[MAX_JOY_BUTTONS + 1]; 
+ static boolean *joybuttons = &joyarray[1];		// allow [-1] 
++
++// Dedicated virtual buttons used only by Doom DS Plus. They keep the
++// physical D-pad horizontal directions separate from the analog stick axis.
++#define DOOMDS_JOYB_DPAD_LEFT  9
++#define DOOMDS_JOYB_DPAD_RIGHT 10
+  
+ static char     savename[256]; // [crispy] moved here, made static
+ static int      savegameslot; 
+@@ -648,12 +653,14 @@
+     }
+ 
+     if (gamekeydown[key_strafeleft] || gamekeydown[key_alt_strafeleft] // [crispy] add key_alt_*
++     || joybuttons[DOOMDS_JOYB_DPAD_LEFT]
+      || mousebuttons[mousebstrafeleft])
+     {
+         side -= sidemove[speed];
+     }
+ 
+     if (gamekeydown[key_straferight] || gamekeydown[key_alt_straferight] // [crispy] add key_alt_*
++     || joybuttons[DOOMDS_JOYB_DPAD_RIGHT]
+      || mousebuttons[mousebstraferight])
+     {
+         side += sidemove[speed]; 
+--- a/src/doom/d_main.c
++++ b/src/doom/d_main.c
+@@ -52,6 +52,7 @@
+ #include "m_controls.h"
+ #include "m_misc.h"
+ #include "m_menu.h"
++#include "i_swap.h"
+ #include "p_saveg.h"
+ 
+ #include "i_endoom.h"
+@@ -176,8 +177,6 @@
+ 
+     I_VideoBuffer = bottom_buffer;
+     V_UseBuffer(bottom_buffer);
+-    memset(bottom_buffer, 0,
+-           SCREENWIDTH * SCREENHEIGHT * sizeof(*bottom_buffer));
+ 
+     if (gamestate == GS_LEVEL && gametic)
+     {
+@@ -186,13 +185,32 @@
+         // Draw the original WAD status bar below the map. V_UseBuffer above
+         // ensures ST_Drawer and its backing-buffer restore target the lower
+         // framebuffer, never the upper game frame.
+-        ST_Drawer(false, true);
++        // Preserve unchanged status-bar pixels and let ST_Drawer update only
++        // the widgets that changed after its initial full refresh.
++        ST_Drawer(false, false);
+         I_SetBottomFrameReady(true);
+     }
+     else
+     {
++        patch_t *logo;
++        int logo_width;
++        int logo_height;
++        int logical_width = SCREENWIDTH >> crispy->hires;
++        int logical_height = SCREENHEIGHT >> crispy->hires;
++
+         AM_DSStop();
+-        I_SetBottomFrameReady(false);
++        memset(bottom_buffer, 0,
++               SCREENWIDTH * SCREENHEIGHT * sizeof(*bottom_buffer));
++
++        // Reuse the original menu logo from the user's WAD. V_DrawPatchDirect
++        // applies the active high-resolution scale, preserving its aspect.
++        logo = W_CacheLumpName(DEH_String("M_DOOM"), PU_CACHE);
++        logo_width = SHORT(logo->width);
++        logo_height = SHORT(logo->height);
++        V_DrawPatchDirect((logical_width - logo_width) / 2,
++                          (logical_height - logo_height) / 2,
++                          logo);
++        I_SetBottomFrameReady(true);
+     }
+ 
+     I_VideoBuffer = top_buffer;
+

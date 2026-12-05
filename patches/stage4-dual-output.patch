@@ -1,0 +1,271 @@
+diff --git a/src/i_video.c b/src/i_video.c
+--- a/src/i_video.c
++++ b/src/i_video.c
+@@ -61,5 +61,16 @@ static SDL_Window *screen;
+ static SDL_Renderer *renderer;
+ 
++// Doom DS Plus lower display. This output deliberately owns a separate
++// framebuffer, window, renderer and texture; it never aliases I_VideoBuffer.
++#define DS_BOTTOM_DISPLAY 1
++#define DS_BOTTOM_WIDTH 320
++#define DS_BOTTOM_HEIGHT 240
++
++static SDL_Window *ds_bottom_window = NULL;
++static SDL_Renderer *ds_bottom_renderer = NULL;
++static SDL_Texture *ds_bottom_texture = NULL;
++static Uint32 *ds_bottom_buffer = NULL;
++
+ // Window title
+ 
+ static const char *window_title = "";
+@@ -294,10 +305,179 @@ static void SetShowCursor(boolean show)
+     }
+ }
+ 
++static void I_ShutdownBottomOutput(void)
++{
++    if (ds_bottom_texture != NULL)
++    {
++        SDL_DestroyTexture(ds_bottom_texture);
++        ds_bottom_texture = NULL;
++    }
++
++    if (ds_bottom_renderer != NULL)
++    {
++        SDL_DestroyRenderer(ds_bottom_renderer);
++        ds_bottom_renderer = NULL;
++    }
++
++    if (ds_bottom_window != NULL)
++    {
++        SDL_DestroyWindow(ds_bottom_window);
++        ds_bottom_window = NULL;
++    }
++
++    free(ds_bottom_buffer);
++    ds_bottom_buffer = NULL;
++}
++
++static void I_DrawBottomDiagnostic(void)
++{
++    static const Uint32 colors[] =
++    {
++        0xffd02020, 0xffd08020, 0xffd0d020, 0xff20b040,
++        0xff20b0c0, 0xff3050d0, 0xff8030c0, 0xffd03090
++    };
++    const int border = 8;
++    const int pulse = (SDL_GetTicks() / 8) % DS_BOTTOM_WIDTH;
++    int x;
++    int y;
++
++    for (y = 0; y < DS_BOTTOM_HEIGHT; ++y)
++    {
++        for (x = 0; x < DS_BOTTOM_WIDTH; ++x)
++        {
++            Uint32 color;
++
++            if (x < border || x >= DS_BOTTOM_WIDTH - border
++             || y < border || y >= DS_BOTTOM_HEIGHT - border)
++            {
++                color = 0xffffffff;
++            }
++            else
++            {
++                const int bar = (x - border) * 8
++                              / (DS_BOTTOM_WIDTH - border * 2);
++                color = colors[bar];
++
++                if (y == DS_BOTTOM_HEIGHT / 3
++                 || y == (DS_BOTTOM_HEIGHT * 2) / 3)
++                {
++                    color = 0xff000000;
++                }
++            }
++
++            if (x >= pulse - 1 && x <= pulse + 1)
++            {
++                color = 0xffffffff;
++            }
++
++            ds_bottom_buffer[y * DS_BOTTOM_WIDTH + x] = color;
++        }
++    }
++}
++
++static void I_PresentBottomDiagnostic(void)
++{
++    if (ds_bottom_renderer == NULL || ds_bottom_texture == NULL
++     || ds_bottom_buffer == NULL)
++    {
++        return;
++    }
++
++    I_DrawBottomDiagnostic();
++    SDL_UpdateTexture(ds_bottom_texture, NULL, ds_bottom_buffer,
++                      DS_BOTTOM_WIDTH * sizeof(*ds_bottom_buffer));
++    SDL_RenderClear(ds_bottom_renderer);
++    SDL_RenderCopy(ds_bottom_renderer, ds_bottom_texture, NULL, NULL);
++    SDL_RenderPresent(ds_bottom_renderer);
++}
++
++static void I_InitBottomOutput(void)
++{
++    SDL_Rect bounds;
++    SDL_RendererInfo info;
++    int output_w = 0;
++    int output_h = 0;
++    Uint32 window_flags = SDL_WINDOW_FULLSCREEN_DESKTOP
++                        | SDL_WINDOW_ALLOW_HIGHDPI
++                        | SDL_WINDOW_SHOWN;
++
++    if (SDL_GetNumVideoDisplays() <= DS_BOTTOM_DISPLAY)
++    {
++        I_Error("Doom DS Plus: lower display %d is unavailable; SDL reports %d display(s)",
++                DS_BOTTOM_DISPLAY, SDL_GetNumVideoDisplays());
++    }
++
++    if (SDL_GetDisplayBounds(DS_BOTTOM_DISPLAY, &bounds) != 0)
++    {
++        I_Error("Doom DS Plus: cannot read lower display bounds: %s",
++                SDL_GetError());
++    }
++
++    ds_bottom_window = SDL_CreateWindow("Doom DS Plus lower diagnostic",
++        SDL_WINDOWPOS_CENTERED_DISPLAY(DS_BOTTOM_DISPLAY),
++        SDL_WINDOWPOS_CENTERED_DISPLAY(DS_BOTTOM_DISPLAY),
++        bounds.w, bounds.h, window_flags);
++    if (ds_bottom_window == NULL)
++    {
++        I_Error("Doom DS Plus: cannot create lower window: %s", SDL_GetError());
++    }
++
++    ds_bottom_renderer = SDL_CreateRenderer(ds_bottom_window, -1,
++                                             SDL_RENDERER_ACCELERATED);
++    if (ds_bottom_renderer == NULL)
++    {
++        fprintf(stderr, "Doom DS Plus: accelerated lower renderer failed: %s; trying software\n",
++                SDL_GetError());
++        ds_bottom_renderer = SDL_CreateRenderer(ds_bottom_window, -1,
++                                                 SDL_RENDERER_SOFTWARE);
++    }
++    if (ds_bottom_renderer == NULL)
++    {
++        I_Error("Doom DS Plus: cannot create lower renderer: %s", SDL_GetError());
++    }
++
++    SDL_RenderSetLogicalSize(ds_bottom_renderer,
++                             DS_BOTTOM_WIDTH, DS_BOTTOM_HEIGHT);
++    SDL_RenderSetIntegerScale(ds_bottom_renderer, SDL_FALSE);
++    SDL_SetRenderDrawColor(ds_bottom_renderer, 0, 0, 0, 255);
++
++    ds_bottom_texture = SDL_CreateTexture(ds_bottom_renderer,
++                                          SDL_PIXELFORMAT_ARGB8888,
++                                          SDL_TEXTUREACCESS_STREAMING,
++                                          DS_BOTTOM_WIDTH,
++                                          DS_BOTTOM_HEIGHT);
++    if (ds_bottom_texture == NULL)
++    {
++        I_Error("Doom DS Plus: cannot create lower texture: %s", SDL_GetError());
++    }
++
++    ds_bottom_buffer = malloc(DS_BOTTOM_WIDTH * DS_BOTTOM_HEIGHT
++                            * sizeof(*ds_bottom_buffer));
++    if (ds_bottom_buffer == NULL)
++    {
++        I_Error("Doom DS Plus: cannot allocate lower framebuffer");
++    }
++
++    SDL_GetRendererOutputSize(ds_bottom_renderer, &output_w, &output_h);
++    memset(&info, 0, sizeof(info));
++    SDL_GetRendererInfo(ds_bottom_renderer, &info);
++    printf("Doom DS Plus lower output: display=%d name=%s bounds=%d,%d %dx%d output=%dx%d window_display=%d renderer=%s flags=0x%08x framebuffer=%dx%d\n",
++           DS_BOTTOM_DISPLAY,
++           SDL_GetDisplayName(DS_BOTTOM_DISPLAY),
++           bounds.x, bounds.y, bounds.w, bounds.h,
++           output_w, output_h,
++           SDL_GetWindowDisplayIndex(ds_bottom_window),
++           info.name != NULL ? info.name : "unknown", info.flags,
++           DS_BOTTOM_WIDTH, DS_BOTTOM_HEIGHT);
++
++    I_PresentBottomDiagnostic();
++}
++
+ void I_ShutdownGraphics(void)
+ {
+     if (initialized)
+     {
+         SetShowCursor(true);
++        I_ShutdownBottomOutput();
+ 
+         SDL_QuitSubSystem(SDL_INIT_VIDEO);
+@@ -359,5 +539,13 @@ static void HandleWindowEvent(SDL_WindowEvent *event)
+ {
+     int i;
+ 
++    // The lower output is display-only. Its focus, resize and move events
++    // must never alter the upper game window state or video_display setting.
++    if (ds_bottom_window != NULL
++     && event->windowID == SDL_GetWindowID(ds_bottom_window))
++    {
++        return;
++    }
++
+     switch (event->event)
+     {
+@@ -909,5 +1085,7 @@ void I_FinishUpdate (void)
+     // Draw!
+ 
+     SDL_RenderPresent(renderer);
++
++    I_PresentBottomDiagnostic();
+ 
+     if (crispy->uncapped && !singletics)
+@@ -1838,5 +2016,8 @@ void I_InitGraphics(void)
+     AdjustWindowSize();
+     SetVideoMode();
+ 
++    // The top window is already on display 0; add an independent display 1.
++    I_InitBottomOutput();
++
+ #ifndef CRISPY_TRUECOLOR
+     // Start with a clear black screen
+diff --git a/src/i_joystick.c b/src/i_joystick.c
+--- a/src/i_joystick.c
++++ b/src/i_joystick.c
+@@ -420,10 +420,9 @@ void I_UpdateGamepad(void)
+         axis_values[SDL_CONTROLLER_AXIS_LEFTY] =
+             SDL_GameControllerGetAxis(gamepad, SDL_CONTROLLER_AXIS_LEFTY);
+ 
+-        axis_values[SDL_CONTROLLER_AXIS_RIGHTX] =
+-            SDL_GameControllerGetAxis(gamepad, SDL_CONTROLLER_AXIS_RIGHTX);
+-
+-        axis_values[SDL_CONTROLLER_AXIS_RIGHTY] =
+-            SDL_GameControllerGetAxis(gamepad, SDL_CONTROLLER_AXIS_RIGHTY);
++        // RG DS Plus has no physical right stick. BananaOS may expose
++        // phantom right-stick axes, so never read or use them.
++        axis_values[SDL_CONTROLLER_AXIS_RIGHTX] = 0;
++        axis_values[SDL_CONTROLLER_AXIS_RIGHTY] = 0;
+ 
+         // Doom DS Plus: the RG DS Plus has one analog stick. Mirror the
+diff --git a/src/doom/m_menu.c b/src/doom/m_menu.c
+--- a/src/doom/m_menu.c
++++ b/src/doom/m_menu.c
+@@ -2399,5 +2399,4 @@ boolean M_Responder (event_t* ev)
+-            if (JOY_BUTTON_PRESSED(joybfire)
+-             || JOY_BUTTON_PRESSED(joybuse))
++            if (JOY_BUTTON_PRESSED(joybuse))
+             {
+-                // Simulate a 'Y' keypress when Doom show a Y/N dialog with Fire button.
++                // Doom DS Plus: physical A confirms and selects in menus.
+                 if (messageToPrint && messageNeedsInput)
+@@ -2420,8 +2420,8 @@ boolean M_Responder (event_t* ev)
+                 }
+                 joywait = I_GetTime() + 5;
+             }
+-            if (JOY_BUTTON_PRESSED(joybjump))
++            if (JOY_BUTTON_PRESSED(joybspeed))
+             {
+-                // Doom DS Plus: B is the dedicated menu back/cancel button.
++                // Doom DS Plus: physical B is run in-game and back in menus.
+                 if (messageToPrint && messageNeedsInput)
+                 {

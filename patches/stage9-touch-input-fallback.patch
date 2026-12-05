@@ -1,0 +1,146 @@
+--- a/src/i_video.c
++++ b/src/i_video.c
+@@ -72,6 +72,7 @@
+ static Uint32 *ds_bottom_argb_buffer = NULL;
+ static boolean ds_bottom_frame_ready = false;
+ static boolean ds_bottom_touch_buttons_active = false;
++static boolean ds_bottom_mouse_press_active = false;
+ static int ds_bottom_frame_width = 0;
+ static int ds_bottom_frame_height = 0;
+ static Uint32 ds_performance_last_ticks = 0;
+@@ -352,23 +353,19 @@
+     ds_bottom_touch_buttons_active = active;
+ }
+ 
+-static void I_HandleBottomTouch(const SDL_TouchFingerEvent *touch)
++static boolean I_ActivateBottomWeaponButton(int x, int y,
++                                            const char *source,
++                                            Uint32 window_id,
++                                            Uint32 device_id)
+ {
+     event_t event;
+-    int x;
+-    int y;
+     int key = 0;
+ 
+-    if (!ds_bottom_touch_buttons_active || ds_bottom_window == NULL
+-     || (touch->windowID != 0
+-      && touch->windowID != SDL_GetWindowID(ds_bottom_window)))
++    if (!ds_bottom_touch_buttons_active || ds_bottom_window == NULL)
+     {
+-        return;
++        return false;
+     }
+ 
+-    x = (int) (touch->x * SCREENWIDTH);
+-    y = (int) (touch->y * SCREENHEIGHT);
+-
+     if (y >= DS_TOUCH_BUTTON_MARGIN_Y
+      && y < DS_TOUCH_BUTTON_MARGIN_Y + DS_TOUCH_BUTTON_HEIGHT)
+     {
+@@ -386,7 +383,9 @@
+ 
+     if (key == 0)
+     {
+-        return;
++        printf("Doom DS Plus lower pointer: source=%s window=%u device=%u x=%d y=%d hit=none\n",
++               source, window_id, device_id, x, y);
++        return false;
+     }
+ 
+     memset(&event, 0, sizeof(event));
+@@ -396,8 +395,65 @@
+     event.type = ev_keyup;
+     D_PostEvent(&event);
+ 
+-    printf("Doom DS Plus lower touch: %s x=%d y=%d\n",
+-           key == key_prevweapon ? "previous weapon" : "next weapon", x, y);
++    printf("Doom DS Plus lower pointer: source=%s window=%u device=%u x=%d y=%d hit=%s\n",
++           source, window_id, device_id, x, y,
++           key == key_prevweapon ? "previous weapon" : "next weapon");
++    return true;
++}
++
++static void I_HandleBottomTouch(const SDL_TouchFingerEvent *touch)
++{
++    int x = (int) (touch->x * SCREENWIDTH);
++    int y = (int) (touch->y * SCREENHEIGHT);
++
++    // KMSDRM may associate the touchscreen with either SDL window. The RG DS
++    // Plus has only one touch panel, so normalized coordinates are decisive.
++    I_ActivateBottomWeaponButton(x, y, "finger", touch->windowID,
++                                 (Uint32) touch->touchId);
++}
++
++static boolean I_HandleBottomMouseButton(const SDL_MouseButtonEvent *button)
++{
++    SDL_Window *event_window;
++    int window_width;
++    int window_height;
++    int x;
++    int y;
++
++    if (!ds_bottom_touch_buttons_active || button->button != SDL_BUTTON_LEFT
++     || button->which == SDL_TOUCH_MOUSEID)
++    {
++        return false;
++    }
++
++    if (button->type == SDL_MOUSEBUTTONUP)
++    {
++        if (ds_bottom_mouse_press_active)
++        {
++            ds_bottom_mouse_press_active = false;
++            return true;
++        }
++
++        return false;
++    }
++
++    event_window = SDL_GetWindowFromID(button->windowID);
++    if (event_window == NULL)
++    {
++        event_window = ds_bottom_window;
++    }
++
++    SDL_GetWindowSize(event_window, &window_width, &window_height);
++    if (window_width <= 0 || window_height <= 0)
++    {
++        return false;
++    }
++
++    x = button->x * SCREENWIDTH / window_width;
++    y = button->y * SCREENHEIGHT / window_height;
++    ds_bottom_mouse_press_active = I_ActivateBottomWeaponButton(
++        x, y, "mouse", button->windowID, button->which);
++    return ds_bottom_mouse_press_active;
+ }
+ 
+ static void I_PresentBottomFrame(void)
+@@ -750,6 +806,17 @@
+ 
+             case SDL_MOUSEBUTTONDOWN:
+             case SDL_MOUSEBUTTONUP:
++                if (I_HandleBottomMouseButton(&sdlevent.button))
++                {
++                    break;
++                }
++
++                if (usemouse && !nomouse && window_focused)
++                {
++                    I_HandleMouseEvent(&sdlevent);
++                }
++                break;
++
+             case SDL_MOUSEWHEEL:
+                 if (usemouse && !nomouse && window_focused)
+                 {
+@@ -2077,8 +2139,6 @@
+ 
+     SetSDLVideoDriver();
+ 
+-    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+-
+     if (SDL_Init(SDL_INIT_VIDEO) < 0) 
+     {
+         I_Error("Failed to initialize video: %s", SDL_GetError());

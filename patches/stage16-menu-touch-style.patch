@@ -1,0 +1,245 @@
+diff --git a/src/i_video.h b/src/i_video.h
+--- a/src/i_video.h
++++ b/src/i_video.h
+@@ -121,6 +121,7 @@ pixel_t *I_GetBottomBuffer(void);
+ void I_SetBottomFrameReady(boolean ready);
+ void I_SetBottomTouchButtonsActive(boolean active);
++boolean I_BottomTouchButtonHighlighted(int direction);
+ void I_RequestDoomDSScreenshot(void);
+ 
+ // Finger-sized weapon buttons drawn over the lower-screen automap.
+diff --git a/src/i_video.c b/src/i_video.c
+--- a/src/i_video.c
++++ b/src/i_video.c
+@@ -74,6 +74,8 @@ static Uint32 *ds_bottom_argb_buffer = NULL;
+ static boolean ds_bottom_frame_ready = false;
+ static boolean ds_bottom_touch_buttons_active = false;
+ static boolean ds_bottom_mouse_press_active = false;
++static int ds_bottom_touch_highlight = 0;
++static Uint32 ds_bottom_touch_highlight_until = 0;
+ static int ds_bottom_frame_width = 0;
+ static int ds_bottom_frame_height = 0;
+ static Uint32 ds_performance_last_ticks = 0;
+@@ -355,6 +357,14 @@ void I_SetBottomTouchButtonsActive(boolean active)
+     ds_bottom_touch_buttons_active = active;
+ }
+ 
++boolean I_BottomTouchButtonHighlighted(int direction)
++{
++    return ds_bottom_touch_highlight == direction
++        && (Sint32) (ds_bottom_touch_highlight_until - SDL_GetTicks()) > 0;
++}
++
+ static boolean I_ActivateBottomWeaponButton(int x, int y,
+                                             const char *source,
+                                             Uint32 window_id,
+@@ -393,6 +403,8 @@ static boolean I_ActivateBottomWeaponButton(int x, int y,
+     event.type = ev_doomds_weapon;
+     event.data1 = direction;
+     D_PostEvent(&event);
++    ds_bottom_touch_highlight = direction;
++    ds_bottom_touch_highlight_until = SDL_GetTicks() + 180;
+ 
+     printf("Doom DS Plus lower pointer: source=%s window=%u device=%u x=%d y=%d hit=%s\n",
+            source, window_id, device_id, x, y,
+diff --git a/src/doom/d_main.c b/src/doom/d_main.c
+--- a/src/doom/d_main.c
++++ b/src/doom/d_main.c
+@@ -165,27 +165,92 @@ gamestate_t     wipegamestate = GS_DEMOSCREEN;
+ 
+-static void D_DrawBottomTouchButton(int x, const char *label)
++#define DS_TOUCH_TILE_X 8
++#define DS_TOUCH_TILE_Y 6
++#define DS_TOUCH_TILE_W 32
++#define DS_TOUCH_TILE_H 16
++
++static pixel_t D_PatchPixel(const patch_t *patch, int x, int y)
++{
++    column_t *column;
++    int topdelta = -1;
++
++    column = (column_t *) ((byte *) patch + LONG(patch->columnofs[x]));
++    while (column->topdelta != 0xff)
++    {
++        if (column->topdelta <= topdelta)
++        {
++            topdelta += column->topdelta;
++        }
++        else
++        {
++            topdelta = column->topdelta;
++        }
++
++        if (y >= topdelta && y < topdelta + column->length)
++        {
++            return *((byte *) column + 3 + y - topdelta);
++        }
++
++        column = (column_t *) ((byte *) column + column->length + 4);
++    }
++
++    return 0;
++}
++
++static void D_DrawBottomTouchButton(int x, const char *label, int direction)
+ {
+-    static int fill_color = -1;
+-    static int border_color = -1;
++    static pixel_t texture[DS_TOUCH_TILE_W * DS_TOUCH_TILE_H];
++    static boolean texture_ready = false;
++    static int dark_color = -1;
++    static int light_color;
++    static int highlight_color;
++    const int scale = 1 << crispy->hires;
++    const int bevel = 2 * scale;
++    const int y = DS_TOUCH_BUTTON_MARGIN_Y;
++    const boolean pressed = I_BottomTouchButtonHighlighted(direction);
++    pixel_t *buffer = I_VideoBuffer;
++    patch_t *stbar;
+     int logical_x;
+     int logical_y;
+     int text_width = 0;
++    int px;
++    int py;
+     int i;
+ 
+-    if (fill_color < 0)
++    if (!texture_ready)
+     {
+-        fill_color = I_GetPaletteIndex(64, 0, 0);
+-        border_color = I_GetPaletteIndex(208, 160, 64);
++        stbar = W_CacheLumpName(DEH_String("STBAR"), PU_CACHE);
++        for (py = 0; py < DS_TOUCH_TILE_H; ++py)
++        {
++            for (px = 0; px < DS_TOUCH_TILE_W; ++px)
++            {
++                texture[py * DS_TOUCH_TILE_W + px] =
++                    D_PatchPixel(stbar, DS_TOUCH_TILE_X + px,
++                                 DS_TOUCH_TILE_Y + py);
++            }
++        }
++        texture_ready = true;
++    }
++
++    if (dark_color < 0)
++    {
++        dark_color = I_GetPaletteIndex(24, 24, 24);
++        light_color = I_GetPaletteIndex(144, 144, 144);
++        highlight_color = I_GetPaletteIndex(208, 160, 64);
+     }
+ 
+-    V_DrawFilledBox(x, DS_TOUCH_BUTTON_MARGIN_Y,
+-                    DS_TOUCH_BUTTON_WIDTH, DS_TOUCH_BUTTON_HEIGHT,
+-                    fill_color);
+-    V_DrawBox(x, DS_TOUCH_BUTTON_MARGIN_Y,
+-              DS_TOUCH_BUTTON_WIDTH, DS_TOUCH_BUTTON_HEIGHT,
+-              border_color);
++    for (py = 0; py < DS_TOUCH_BUTTON_HEIGHT; ++py)
++    {
++        for (px = 0; px < DS_TOUCH_BUTTON_WIDTH; ++px)
++        {
++            buffer[(y + py) * SCREENWIDTH + x + px] =
++                texture[((py / scale) % DS_TOUCH_TILE_H) * DS_TOUCH_TILE_W
++                        + ((px / scale) % DS_TOUCH_TILE_W)];
++        }
++    }
++
++    V_DrawFilledBox(x, y, DS_TOUCH_BUTTON_WIDTH, bevel,
++                    pressed ? dark_color : light_color);
++    V_DrawFilledBox(x, y, bevel, DS_TOUCH_BUTTON_HEIGHT,
++                    pressed ? dark_color : light_color);
++    V_DrawFilledBox(x, y + DS_TOUCH_BUTTON_HEIGHT - bevel,
++                    DS_TOUCH_BUTTON_WIDTH, bevel,
++                    pressed ? highlight_color : dark_color);
++    V_DrawFilledBox(x + DS_TOUCH_BUTTON_WIDTH - bevel, y,
++                    bevel, DS_TOUCH_BUTTON_HEIGHT,
++                    pressed ? highlight_color : dark_color);
++    V_DrawBox(x + bevel, y + bevel,
++              DS_TOUCH_BUTTON_WIDTH - bevel * 2,
++              DS_TOUCH_BUTTON_HEIGHT - bevel * 2,
++              pressed ? highlight_color : dark_color);
+ 
+     for (i = 0; label[i] != '\0'; ++i)
+@@ -197,9 +262,14 @@ static void D_DrawBottomTouchButton(int x, const char *label)
+     logical_y = (DS_TOUCH_BUTTON_MARGIN_Y + DS_TOUCH_BUTTON_HEIGHT / 2)
+               >> crispy->hires;
+     logical_y -= SHORT(hu_font[0]->height) / 2;
++    if (pressed)
++    {
++        ++logical_x;
++        ++logical_y;
++    }
+ 
+     for (i = 0; label[i] != '\0'; ++i)
+@@ -231,8 +301,8 @@ static void D_DrawBottomScreen(void)
+         // Force the WAD status-bar backing patch onto this framebuffer every
+         // frame: the upper HUD owns ST_Drawer's shared first-refresh state.
+         ST_Drawer(false, true);
+-        D_DrawBottomTouchButton(DS_TOUCH_PREV_X, "PREV");
+-        D_DrawBottomTouchButton(DS_TOUCH_NEXT_X, "NEXT");
++        D_DrawBottomTouchButton(DS_TOUCH_PREV_X, "PREV", -1);
++        D_DrawBottomTouchButton(DS_TOUCH_NEXT_X, "NEXT", 1);
+         I_SetBottomFrameReady(true);
+     }
+diff --git a/src/doom/m_menu.c b/src/doom/m_menu.c
+--- a/src/doom/m_menu.c
++++ b/src/doom/m_menu.c
+@@ -283,7 +283,6 @@ enum
+     options,
+     loadgame,
+     savegame,
+-    readthis,
+     quitdoom,
+     main_end
+ } main_e;
+@@ -294,9 +293,6 @@ menuitem_t MainMenu[]=
+     {1,"M_OPTION",M_Options,'o'},
+     {1,"M_LOADG",M_LoadGame,'l'},
+     {1,"M_SAVEG",M_SaveGame,'s'},
+-    // Another hickup with Special edition.
+-    {1,"M_RDTHIS",M_ReadThis,'r'},
+     {1,"M_QUITG",M_QuitDOOM,'q'}
+ };
+@@ -307,7 +303,7 @@ menu_t  MainDef =
+     MainMenu,
+     M_DrawMainMenu,
+-    97,64,
++    97,72,
+     0
+ };
+@@ -2862,17 +2858,6 @@ boolean M_Responder (event_t* ev)
+ 	    S_StartSoundOptional(NULL, sfx_mnusli, sfx_stnmov); // [NS] Optional menu sounds.
+ 	    return true;
+ 	}
+-        else if (key == key_menu_help)     // Help key
+-        {
+-	    M_StartControlPanel ();
+-
+-	    if (gameversion >= exe_ultimate)
+-	      currentMenu = &ReadDef2;
+-	    else
+-	      currentMenu = &ReadDef1;
+-
+-	    itemOn = 0;
+-	    S_StartSoundOptional(NULL, sfx_mnuopn, sfx_swtchn); // [NS] Optional menu sounds.
+-	    return true;
+-	}
+         else if (key == key_menu_save)     // Save
+         {
+ 	    M_StartControlPanel();
+@@ -3483,9 +3468,6 @@ void M_Init (void)
+ 
+     if (gameversion >= exe_ultimate)
+     {
+-        MainMenu[readthis].routine = M_ReadThis2;
+         ReadDef2.prevMenu = NULL;
+     }
+@@ -3496,9 +3478,6 @@ void M_Init (void)
+ 
+     if (gamemode == commercial)
+     {
+-        MainMenu[readthis] = MainMenu[quitdoom];
+-        MainDef.numitems--;
+-        MainDef.y += 8;
+         NewDef.prevMenu = &MainDef;
+         ReadDef1.routine = M_DrawReadThisCommercial;

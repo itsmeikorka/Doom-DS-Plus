@@ -1,0 +1,126 @@
+--- a/src/i_video.c
++++ b/src/i_video.c
+@@ -63,9 +63,6 @@
+ // Doom DS Plus lower display. This output deliberately owns a separate
+ // framebuffer, window, renderer and texture; it never aliases I_VideoBuffer.
+ #define DS_BOTTOM_DISPLAY 1
+-#define DS_BOTTOM_WIDTH 320
+-#define DS_BOTTOM_HEIGHT 240
+-#define DS_BOTTOM_FRAME_HEIGHT 200
+ 
+ static SDL_Window *ds_bottom_window = NULL;
+ static SDL_Renderer *ds_bottom_renderer = NULL;
+@@ -73,6 +70,8 @@
+ static pixel_t *ds_bottom_indexed_buffer = NULL;
+ static Uint32 *ds_bottom_argb_buffer = NULL;
+ static boolean ds_bottom_frame_ready = false;
++static int ds_bottom_frame_width = 0;
++static int ds_bottom_frame_height = 0;
+ 
+ // Window title
+ 
+@@ -356,7 +355,7 @@
+     {
+         int i;
+ 
+-        for (i = 0; i < DS_BOTTOM_WIDTH * DS_BOTTOM_FRAME_HEIGHT; ++i)
++        for (i = 0; i < ds_bottom_frame_width * ds_bottom_frame_height; ++i)
+         {
+             const SDL_Color color = palette[ds_bottom_indexed_buffer[i]];
+ 
+@@ -369,12 +368,12 @@
+     else
+     {
+         memset(ds_bottom_argb_buffer, 0,
+-               DS_BOTTOM_WIDTH * DS_BOTTOM_FRAME_HEIGHT
++               ds_bottom_frame_width * ds_bottom_frame_height
+              * sizeof(*ds_bottom_argb_buffer));
+     }
+ 
+     SDL_UpdateTexture(ds_bottom_texture, NULL, ds_bottom_argb_buffer,
+-                      DS_BOTTOM_WIDTH * sizeof(*ds_bottom_argb_buffer));
++                      ds_bottom_frame_width * sizeof(*ds_bottom_argb_buffer));
+     SDL_RenderClear(ds_bottom_renderer);
+     SDL_RenderCopy(ds_bottom_renderer, ds_bottom_texture, NULL, NULL);
+     SDL_RenderPresent(ds_bottom_renderer);
+@@ -390,6 +389,9 @@
+                         | SDL_WINDOW_ALLOW_HIGHDPI
+                         | SDL_WINDOW_SHOWN;
+ 
++    ds_bottom_frame_width = SCREENWIDTH;
++    ds_bottom_frame_height = SCREENHEIGHT;
++
+     if (SDL_GetNumVideoDisplays() <= DS_BOTTOM_DISPLAY)
+     {
+         I_Error("Doom DS Plus: lower display %d is unavailable; SDL reports %d display(s)",
+@@ -426,23 +428,26 @@
+     }
+ 
+     SDL_RenderSetLogicalSize(ds_bottom_renderer,
+-                             DS_BOTTOM_WIDTH, DS_BOTTOM_HEIGHT);
++                             ds_bottom_frame_width,
++                             ds_bottom_frame_height * 6 / 5);
+     SDL_RenderSetIntegerScale(ds_bottom_renderer, SDL_FALSE);
+     SDL_SetRenderDrawColor(ds_bottom_renderer, 0, 0, 0, 255);
+ 
+     ds_bottom_texture = SDL_CreateTexture(ds_bottom_renderer,
+                                           SDL_PIXELFORMAT_ARGB8888,
+                                           SDL_TEXTUREACCESS_STREAMING,
+-                                          DS_BOTTOM_WIDTH,
+-                                          DS_BOTTOM_FRAME_HEIGHT);
++                                          ds_bottom_frame_width,
++                                          ds_bottom_frame_height);
+     if (ds_bottom_texture == NULL)
+     {
+         I_Error("Doom DS Plus: cannot create lower texture: %s", SDL_GetError());
+     }
+ 
+-    ds_bottom_indexed_buffer = calloc(DS_BOTTOM_WIDTH * DS_BOTTOM_FRAME_HEIGHT,
++    ds_bottom_indexed_buffer = calloc(ds_bottom_frame_width
++                                    * ds_bottom_frame_height,
+                                       sizeof(*ds_bottom_indexed_buffer));
+-    ds_bottom_argb_buffer = calloc(DS_BOTTOM_WIDTH * DS_BOTTOM_FRAME_HEIGHT,
++    ds_bottom_argb_buffer = calloc(ds_bottom_frame_width
++                                 * ds_bottom_frame_height,
+                                    sizeof(*ds_bottom_argb_buffer));
+     if (ds_bottom_indexed_buffer == NULL || ds_bottom_argb_buffer == NULL)
+     {
+@@ -459,7 +464,7 @@
+            output_w, output_h,
+            SDL_GetWindowDisplayIndex(ds_bottom_window),
+            info.name != NULL ? info.name : "unknown", info.flags,
+-           DS_BOTTOM_WIDTH, DS_BOTTOM_FRAME_HEIGHT);
++           ds_bottom_frame_width, ds_bottom_frame_height);
+ 
+     I_SetBottomFrameReady(false);
+     I_PresentBottomFrame();
+--- a/src/doom/d_main.c
++++ b/src/doom/d_main.c
+@@ -183,6 +183,10 @@
+     {
+         AM_DSStart();
+         AM_DSDrawer();
++        // Draw the original WAD status bar below the map. V_UseBuffer above
++        // ensures ST_Drawer and its backing-buffer restore target the lower
++        // framebuffer, never the upper game frame.
++        ST_Drawer(false, true);
+         I_SetBottomFrameReady(true);
+     }
+     else
+--- a/src/doom/g_game.c
++++ b/src/doom/g_game.c
+@@ -662,11 +662,11 @@
+     // Doom DS Plus: the shoulder buttons are dedicated digital turning.
+     if (joybuttons[joybstrafeleft])
+     {
+-        angle += angleturn[tspeed];
++        angle += angleturn[1];
+     }
+     if (joybuttons[joybstraferight])
+     {
+-        angle -= angleturn[tspeed];
++        angle -= angleturn[1];
+     }
+ 
+     if (use_analog && joystrafemove)
+

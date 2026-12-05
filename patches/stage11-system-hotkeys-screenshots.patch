@@ -1,0 +1,443 @@
+diff --git a/src/i_joystick.c b/src/i_joystick.c
+--- a/src/i_joystick.c
++++ b/src/i_joystick.c
+@@ -27,6 +27,7 @@
+ #include "d_event.h"
+ #include "i_joystick.h"
+ #include "i_system.h"
++#include "i_video.h"
+ 
+ #include "m_config.h"
+ #include "m_fixed.h"
+@@ -266,13 +267,23 @@ static int ReadButtonStateGamepad(int vbutton)
+ 
+ // Get a bitmask of all currently-pressed buttons
+ 
+-static int GetButtonsStateGamepad(void)
++static int GetButtonsStateGamepad(boolean system_hotkey_down)
+ {
+     int i;
+     int result = 0;
+ 
+     for (i = 0; i < MAX_VIRTUAL_BUTTONS; ++i)
+     {
++        const int physical_button = joystick_physical_buttons[i];
++
++        // F is the system-hotkey modifier on RG DS Plus. Do not also pass
++        // Select or Start to Doom while a Doom DS Plus hotkey is held.
++        if (system_hotkey_down
++         && (physical_button == SDL_CONTROLLER_BUTTON_BACK
++          || physical_button == SDL_CONTROLLER_BUTTON_START))
++        {
++            continue;
++        }
++
+         if (ReadButtonStateGamepad(i))
+         {
+             result |= 1u << i;
+         }
+     }
+ 
+     return result;
+@@ -413,10 +424,28 @@ void I_UpdateGamepad(void)
+     {
+         event_t ev;
+         int axis_values[SDL_CONTROLLER_AXIS_MAX];
++        static boolean screenshot_combo_down = false;
++        const boolean system_hotkey_down = SDL_GameControllerGetButton(
++            gamepad, SDL_CONTROLLER_BUTTON_GUIDE);
++        const boolean select_down = SDL_GameControllerGetButton(
++            gamepad, SDL_CONTROLLER_BUTTON_BACK);
++        const boolean start_down = SDL_GameControllerGetButton(
++            gamepad, SDL_CONTROLLER_BUTTON_START);
+ 
+         axis_values[SDL_CONTROLLER_AXIS_LEFTX] =
+             SDL_GameControllerGetAxis(gamepad, SDL_CONTROLLER_AXIS_LEFTX);
+ 
+         axis_values[SDL_CONTROLLER_AXIS_LEFTY] =
+             SDL_GameControllerGetAxis(gamepad, SDL_CONTROLLER_AXIS_LEFTY);
++
++        if (system_hotkey_down && start_down)
++        {
++            printf("Doom DS Plus hotkey: F+Start, exiting cleanly\n");
++            I_Quit();
++        }
++
++        if (system_hotkey_down && select_down && !screenshot_combo_down)
++        {
++            I_RequestDoomDSScreenshot();
++        }
++        screenshot_combo_down = system_hotkey_down && select_down;
+ 
+         // RG DS Plus has no physical right stick. BananaOS may expose
+         // phantom right-stick axes, so never read or use them.
+@@ -440,7 +469,7 @@ void I_UpdateGamepad(void)
+         }
+ 
+         ev.type = ev_joystick;
+-        ev.data1 = GetButtonsStateGamepad();
++        ev.data1 = GetButtonsStateGamepad(system_hotkey_down);
+         ev.data2 = GetAxisStateGamepad(axis_values, joystick_x_axis,
+                                        joystick_x_invert, joystick_x_dead_zone);
+         ev.data3 = GetAxisStateGamepad(axis_values, joystick_y_axis,
+diff --git a/src/i_video.h b/src/i_video.h
+--- a/src/i_video.h
++++ b/src/i_video.h
+@@ -121,6 +121,7 @@ void I_GetWindowPosition(int *x, int *y, int w, int h);
+ void I_SetBottomFrameReady(boolean ready);
+ void I_SetBottomTouchButtonsActive(boolean active);
++void I_RequestDoomDSScreenshot(void);
+ 
+ // Finger-sized weapon buttons drawn over the lower-screen automap.
+ #define DS_TOUCH_BUTTON_MARGIN_X (SCREENWIDTH / 40)
+diff --git a/src/i_video.c b/src/i_video.c
+--- a/src/i_video.c
++++ b/src/i_video.c
+@@ -17,8 +17,10 @@
+ //
+ 
+ 
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <time.h>
+ 
+ #include "SDL.h"
+ #include "SDL_opengl.h"
+@@ -73,6 +75,7 @@ static boolean ds_bottom_mouse_press_active = false;
+ static int ds_bottom_frame_width = 0;
+ static int ds_bottom_frame_height = 0;
+ static Uint32 ds_performance_last_ticks = 0;
++static boolean ds_screenshot_requested = false;
+ static unsigned int ds_performance_frames = 0;
+ 
+ // Window title
+@@ -450,6 +453,294 @@ static boolean I_HandleBottomMouseButton(const SDL_MouseButtonEvent *button)
+     return ds_bottom_mouse_press_active;
+ }
+ 
++void I_RequestDoomDSScreenshot(void)
++{
++    ds_screenshot_requested = true;
++}
++
++static void I_WritePNGUint32(FILE *handle, Uint32 value)
++{
++    const unsigned char bytes[4] = {
++        (unsigned char) (value >> 24),
++        (unsigned char) (value >> 16),
++        (unsigned char) (value >> 8),
++        (unsigned char) value
++    };
++
++    fwrite(bytes, 1, sizeof(bytes), handle);
++}
++
++static Uint32 I_PNGCRC32Update(Uint32 crc, const unsigned char *data,
++                               size_t length)
++{
++    size_t i;
++
++    while (length-- > 0)
++    {
++        crc ^= *data++;
++
++        for (i = 0; i < 8; ++i)
++        {
++            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
++        }
++    }
++
++    return crc;
++}
++
++static boolean I_WritePNGChunk(FILE *handle, const char type[4],
++                               const unsigned char *data, size_t length)
++{
++    Uint32 crc = 0xffffffffu;
++
++    if (length > 0xffffffffu)
++    {
++        return false;
++    }
++
++    I_WritePNGUint32(handle, (Uint32) length);
++    if (fwrite(type, 1, 4, handle) != 4)
++    {
++        return false;
++    }
++
++    crc = I_PNGCRC32Update(crc, (const unsigned char *) type, 4);
++
++    if (length > 0)
++    {
++        if (fwrite(data, 1, length, handle) != length)
++        {
++            return false;
++        }
++        crc = I_PNGCRC32Update(crc, data, length);
++    }
++
++    I_WritePNGUint32(handle, crc ^ 0xffffffffu);
++    return !ferror(handle);
++}
++
++static Uint32 I_PNGAdler32(const unsigned char *data, size_t length)
++{
++    Uint32 a = 1;
++    Uint32 b = 0;
++
++    while (length-- > 0)
++    {
++        a = (a + *data++) % 65521u;
++        b = (b + a) % 65521u;
++    }
++
++    return (b << 16) | a;
++}
++
++typedef enum
++{
++    ds_capture_upper,
++    ds_capture_lower,
++    ds_capture_both
++} ds_capture_t;
++
++static void I_GetDoomDSScreenshotPixel(ds_capture_t capture, int x, int y,
++                                       int output_screen_height,
++                                       Uint8 *r, Uint8 *g, Uint8 *b)
++{
++    const boolean lower = capture == ds_capture_lower
++                       || (capture == ds_capture_both
++                        && y >= output_screen_height);
++    const int output_y = capture == ds_capture_both
++                       ? y % output_screen_height : y;
++    const int source_y = output_y * SCREENHEIGHT / output_screen_height;
++
++    if (lower)
++    {
++        const Uint32 pixel = ds_bottom_argb_buffer[
++            source_y * ds_bottom_frame_width + x];
++
++        *r = (Uint8) (pixel >> 16);
++        *g = (Uint8) (pixel >> 8);
++        *b = (Uint8) pixel;
++    }
++    else
++    {
++        const Uint32 *row = (const Uint32 *)
++            ((const Uint8 *) argbbuffer->pixels
++             + source_y * argbbuffer->pitch);
++
++        SDL_GetRGB(row[x], argbbuffer->format, r, g, b);
++    }
++}
++
++static boolean I_WriteDoomDSPNG(const char *filename, ds_capture_t capture)
++{
++    static const unsigned char signature[8] = {
++        137, 80, 78, 71, 13, 10, 26, 10
++    };
++    unsigned char ihdr[13] = {0};
++    unsigned char *raw = NULL;
++    unsigned char *zdata = NULL;
++    unsigned char *out;
++    FILE *handle = NULL;
++    size_t row_size;
++    size_t raw_size;
++    size_t block_count;
++    size_t z_capacity;
++    size_t remaining;
++    size_t offset;
++    size_t z_length;
++    const int width = SCREENWIDTH;
++    const int output_screen_height = SCREENWIDTH * 3 / 4;
++    const int height = capture == ds_capture_both
++                     ? output_screen_height * 2 : output_screen_height;
++    int x;
++    int y;
++    boolean ok = false;
++
++    if (argbbuffer == NULL || ds_bottom_argb_buffer == NULL
++     || ds_bottom_frame_width != SCREENWIDTH
++     || ds_bottom_frame_height != SCREENHEIGHT)
++    {
++        return false;
++    }
++
++    row_size = 1u + (size_t) width * 3u;
++    raw_size = row_size * (size_t) height;
++    block_count = (raw_size + 65534u) / 65535u;
++    z_capacity = 2u + raw_size + block_count * 5u + 4u;
++    raw = malloc(raw_size);
++    zdata = malloc(z_capacity);
++
++    if (raw == NULL || zdata == NULL)
++    {
++        goto done;
++    }
++
++    for (y = 0; y < height; ++y)
++    {
++        unsigned char *pixel = raw + (size_t) y * row_size;
++
++        *pixel++ = 0; // PNG filter: None
++        for (x = 0; x < width; ++x)
++        {
++            I_GetDoomDSScreenshotPixel(capture, x, y, output_screen_height,
++                                       &pixel[0], &pixel[1], &pixel[2]);
++            pixel += 3;
++        }
++    }
++
++    out = zdata;
++    *out++ = 0x78;
++    *out++ = 0x01; // zlib header, fastest/no compression
++    remaining = raw_size;
++    offset = 0;
++
++    while (remaining > 0)
++    {
++        const unsigned int block = remaining > 65535u
++                                 ? 65535u : (unsigned int) remaining;
++        const unsigned int inverse = block ^ 0xffffu;
++
++        *out++ = remaining == block ? 1 : 0; // final stored DEFLATE block
++        *out++ = (unsigned char) block;
++        *out++ = (unsigned char) (block >> 8);
++        *out++ = (unsigned char) inverse;
++        *out++ = (unsigned char) (inverse >> 8);
++        memcpy(out, raw + offset, block);
++        out += block;
++        offset += block;
++        remaining -= block;
++    }
++
++    {
++        const Uint32 adler = I_PNGAdler32(raw, raw_size);
++        *out++ = (unsigned char) (adler >> 24);
++        *out++ = (unsigned char) (adler >> 16);
++        *out++ = (unsigned char) (adler >> 8);
++        *out++ = (unsigned char) adler;
++    }
++    z_length = (size_t) (out - zdata);
++
++    ihdr[0] = (unsigned char) ((Uint32) width >> 24);
++    ihdr[1] = (unsigned char) ((Uint32) width >> 16);
++    ihdr[2] = (unsigned char) ((Uint32) width >> 8);
++    ihdr[3] = (unsigned char) width;
++    ihdr[4] = (unsigned char) ((Uint32) height >> 24);
++    ihdr[5] = (unsigned char) ((Uint32) height >> 16);
++    ihdr[6] = (unsigned char) ((Uint32) height >> 8);
++    ihdr[7] = (unsigned char) height;
++    ihdr[8] = 8; // bit depth
++    ihdr[9] = 2; // truecolor RGB
++
++    handle = M_fopen(filename, "wb");
++    if (handle == NULL)
++    {
++        goto done;
++    }
++
++    ok = fwrite(signature, 1, sizeof(signature), handle) == sizeof(signature)
++      && I_WritePNGChunk(handle, "IHDR", ihdr, sizeof(ihdr))
++      && I_WritePNGChunk(handle, "IDAT", zdata, z_length)
++      && I_WritePNGChunk(handle, "IEND", NULL, 0);
++    if (fclose(handle) != 0)
++    {
++        ok = false;
++    }
++    handle = NULL;
++
++done:
++    if (handle != NULL)
++    {
++        fclose(handle);
++    }
++    if (!ok)
++    {
++        remove(filename);
++    }
++    free(raw);
++    free(zdata);
++    return ok;
++}
++
++static void I_SaveDoomDSScreenshots(void)
++{
++    char timestamp[32];
++    char suffix[16];
++    char upper[128];
++    char lower[128];
++    char both[128];
++    time_t now = time(NULL);
++    struct tm *local = localtime(&now);
++    int sequence;
++    boolean upper_ok;
++    boolean lower_ok;
++    boolean both_ok;
++
++    M_MakeDirectory("screenshots");
++    if (local == NULL
++     || strftime(timestamp, sizeof(timestamp), "%Y%m%d-%H%M%S", local) == 0)
++    {
++        M_snprintf(timestamp, sizeof(timestamp), "unknown-time");
++    }
++
++    for (sequence = 0; sequence < 1000; ++sequence)
++    {
++        if (sequence == 0)
++        {
++            suffix[0] = '\0';
++        }
++        else
++        {
++            M_snprintf(suffix, sizeof(suffix), "-%03d", sequence);
++        }
++
++        M_snprintf(upper, sizeof(upper),
++                   "screenshots/doomdsplus-%s%s-upper.png", timestamp, suffix);
++        M_snprintf(lower, sizeof(lower),
++                   "screenshots/doomdsplus-%s%s-lower.png", timestamp, suffix);
++        M_snprintf(both, sizeof(both),
++                   "screenshots/doomdsplus-%s%s-both.png", timestamp, suffix);
++        if (!M_FileExists(upper) && !M_FileExists(lower)
++         && !M_FileExists(both))
++        {
++            break;
++        }
++    }
++
++    upper_ok = I_WriteDoomDSPNG(upper, ds_capture_upper);
++    lower_ok = I_WriteDoomDSPNG(lower, ds_capture_lower);
++    both_ok = I_WriteDoomDSPNG(both, ds_capture_both);
++
++    if (upper_ok && lower_ok && both_ok)
++    {
++        printf("Doom DS Plus screenshot saved: %s, %s, %s\n",
++               upper, lower, both);
++    }
++    else
++    {
++        printf("Doom DS Plus screenshot ERROR: upper=%d lower=%d both=%d\n",
++               upper_ok, lower_ok, both_ok);
++    }
++}
++
+ static void I_PresentBottomFrame(void)
+ {
+     if (ds_bottom_renderer == NULL || ds_bottom_texture == NULL
+@@ -1238,6 +1529,12 @@ void I_FinishUpdate (void)
+     SDL_RenderPresent(renderer);
+ 
+     I_PresentBottomFrame();
++
++    if (ds_screenshot_requested)
++    {
++        ds_screenshot_requested = false;
++        I_SaveDoomDSScreenshots();
++    }
++
+     I_LogDSPerformance();
+ 
+     if (crispy->uncapped && !singletics)

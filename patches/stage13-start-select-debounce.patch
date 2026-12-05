@@ -1,0 +1,139 @@
+diff --git a/src/i_joystick.c b/src/i_joystick.c
+index af591dfd..39a79345 100644
+--- a/src/i_joystick.c
++++ b/src/i_joystick.c
+@@ -267,7 +267,51 @@ static boolean ReadButtonStateGamepad(int vbutton)
+ 
+ // Get a bitmask of all currently-pressed buttons
+ 
+-static int GetButtonsStateGamepad(boolean system_hotkey_down)
++#define DOOMDS_BUTTON_RELEASE_MS 150
++
++typedef struct
++{
++    boolean armed;
++    boolean release_pending;
++    Uint32 release_started;
++} doomds_button_latch_t;
++
++// Start and Select on RG DS Plus are stiff and may bounce. Generate exactly
++// one press, then require a stable release before accepting the next press.
++
++static boolean DoomDSButtonPressedOnce(doomds_button_latch_t *latch,
++                                       boolean down)
++{
++    const Uint32 now = SDL_GetTicks();
++
++    if (down)
++    {
++        latch->release_pending = false;
++
++        if (latch->armed)
++        {
++            latch->armed = false;
++            return true;
++        }
++    }
++    else if (!latch->armed)
++    {
++        if (!latch->release_pending)
++        {
++            latch->release_pending = true;
++            latch->release_started = now;
++        }
++        else if (now - latch->release_started >= DOOMDS_BUTTON_RELEASE_MS)
++        {
++            latch->armed = true;
++            latch->release_pending = false;
++        }
++    }
++
++    return false;
++}
++
++static int GetButtonsStateGamepad(boolean select_pressed,
++                                  boolean start_pressed)
+ {
+     int i;
+     int result = 0;
+@@ -276,13 +320,25 @@ static int GetButtonsStateGamepad(boolean system_hotkey_down)
+     {
+         const int physical_button = joystick_physical_buttons[i];
+ 
+-        // F is the system-hotkey modifier on RG DS Plus. Do not also pass
+-        // Select or Start to Doom while a Doom DS Plus hotkey is held.
+-        if (system_hotkey_down
+-         && (physical_button == SDL_CONTROLLER_BUTTON_BACK
+-          || physical_button == SDL_CONTROLLER_BUTTON_START))
++        // Never pass the raw held state of Start or Select. Inject only the
++        // debounced one-frame press supplied by I_UpdateGamepad().
++        if (physical_button == SDL_CONTROLLER_BUTTON_BACK)
++        {
++            if (select_pressed)
++            {
++                result |= 1u << i;
++            }
++
++            continue;
++        }
++
++        if (physical_button == SDL_CONTROLLER_BUTTON_START)
+         {
++            if (start_pressed)
++            {
++                result |= 1u << i;
++            }
++
+             continue;
+         }
+ 
+@@ -419,7 +475,10 @@ void I_UpdateGamepad(void)
+     {
+         event_t ev;
+         int axis_values[SDL_CONTROLLER_AXIS_MAX];
+-        static boolean screenshot_combo_down = false;
++        static doomds_button_latch_t select_latch = { true, false, 0 };
++        static doomds_button_latch_t start_latch = { true, false, 0 };
++        boolean select_pressed;
++        boolean start_pressed;
+         const boolean system_hotkey_down = SDL_GameControllerGetButton(
+             gamepad, SDL_CONTROLLER_BUTTON_GUIDE);
+         const boolean select_down = SDL_GameControllerGetButton(
+@@ -428,6 +487,10 @@ void I_UpdateGamepad(void)
+             gamepad, SDL_CONTROLLER_BUTTON_START);
+ 
++        select_pressed = DoomDSButtonPressedOnce(&select_latch, select_down);
++        start_pressed = DoomDSButtonPressedOnce(&start_latch, start_down);
++
+         axis_values[SDL_CONTROLLER_AXIS_LEFTX] =
+             SDL_GameControllerGetAxis(gamepad, SDL_CONTROLLER_AXIS_LEFTX);
+ 
+@@ -435,18 +498,16 @@ void I_UpdateGamepad(void)
+             SDL_GameControllerGetAxis(gamepad, SDL_CONTROLLER_AXIS_LEFTY);
+ 
+-        if (system_hotkey_down && start_down)
++        if (system_hotkey_down && start_pressed)
+         {
+             printf("Doom DS Plus hotkey: F+Start, exiting cleanly\n");
+             I_Quit();
+         }
+ 
+-        if (system_hotkey_down && select_down && !screenshot_combo_down)
++        if (system_hotkey_down && select_pressed)
+         {
+             I_RequestDoomDSScreenshot();
+         }
+-        screenshot_combo_down = system_hotkey_down && select_down;
+ 
+         // RG DS Plus has no physical right stick. BananaOS may expose
+         // phantom right-stick axes, so never read or use them.
+@@ -468,7 +529,9 @@ void I_UpdateGamepad(void)
+         }
+ 
+         ev.type = ev_joystick;
+-        ev.data1 = GetButtonsStateGamepad(system_hotkey_down);
++        ev.data1 = GetButtonsStateGamepad(
++            !system_hotkey_down && select_pressed,
++            !system_hotkey_down && start_pressed);
+         ev.data2 = GetAxisStateGamepad(axis_values, joystick_x_axis,
+                                        joystick_x_invert, joystick_x_dead_zone);

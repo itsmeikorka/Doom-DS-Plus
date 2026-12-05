@@ -1,0 +1,90 @@
+diff --git a/src/i_joystick.c b/src/i_joystick.c
+index 59f97af4..f44a6a31 100644
+--- a/src/i_joystick.c
++++ b/src/i_joystick.c
+@@ -208,7 +208,7 @@ void I_InitGamepad(void)
+     joystick_index = index;
+     gamepad_type = SDL_GameControllerTypeForIndex(index);
+ 
+-    if (strcmp(joystick_guid, ""))
++    if (!strcmp(joystick_guid, ""))
+     {
+         joystick_guid = malloc(GUID_STRING_BUF_SIZE);
+     }
+@@ -426,6 +426,31 @@ void I_UpdateGamepad(void)
+         axis_values[SDL_CONTROLLER_AXIS_RIGHTY] =
+             SDL_GameControllerGetAxis(gamepad, SDL_CONTROLLER_AXIS_RIGHTY);
+ 
++        // Doom DS Plus: the RG DS Plus has one analog stick. Mirror the
++        // D-pad onto the left stick axes so either control can be used for
++        // movement without an external keyboard mapper.
++        if (SDL_GameControllerGetButton(gamepad,
++                                        SDL_CONTROLLER_BUTTON_DPAD_LEFT))
++        {
++            axis_values[SDL_CONTROLLER_AXIS_LEFTX] = -32767;
++        }
++        else if (SDL_GameControllerGetButton(gamepad,
++                                             SDL_CONTROLLER_BUTTON_DPAD_RIGHT))
++        {
++            axis_values[SDL_CONTROLLER_AXIS_LEFTX] = 32767;
++        }
++
++        if (SDL_GameControllerGetButton(gamepad,
++                                        SDL_CONTROLLER_BUTTON_DPAD_UP))
++        {
++            axis_values[SDL_CONTROLLER_AXIS_LEFTY] = -32767;
++        }
++        else if (SDL_GameControllerGetButton(gamepad,
++                                             SDL_CONTROLLER_BUTTON_DPAD_DOWN))
++        {
++            axis_values[SDL_CONTROLLER_AXIS_LEFTY] = 32767;
++        }
++
+         ev.type = ev_joystick;
+         ev.data1 = GetButtonsStateGamepad();
+         ev.data2 = GetAxisStateGamepad(axis_values, joystick_x_axis,
+@@ -516,7 +541,7 @@ void I_InitJoystick(void)
+ {
+     int index;
+ 
+-    if (!usejoystick || !strcmp(joystick_guid, ""))
++    if (!usejoystick || (!use_gamepad && !strcmp(joystick_guid, "")))
+     {
+         return;
+     }
+diff --git a/src/doom/m_menu.c b/src/doom/m_menu.c
+index b89e7e17..7868eb87 100644
+--- a/src/doom/m_menu.c
++++ b/src/doom/m_menu.c
+@@ -2396,7 +2396,8 @@ boolean M_Responder (event_t* ev)
+ #define JOY_BUTTON_MAPPED(x) ((x) >= 0)
+ #define JOY_BUTTON_PRESSED(x) (JOY_BUTTON_MAPPED(x) && (ev->data1 & (1 << (x))) != 0)
+ 
+-            if (JOY_BUTTON_PRESSED(joybfire))
++            if (JOY_BUTTON_PRESSED(joybfire)
++             || JOY_BUTTON_PRESSED(joybuse))
+             {
+                 // Simulate a 'Y' keypress when Doom show a Y/N dialog with Fire button.
+                 if (messageToPrint && messageNeedsInput)
+@@ -2419,9 +2420,9 @@ boolean M_Responder (event_t* ev)
+                 }
+                 joywait = I_GetTime() + 5;
+             }
+-            if (JOY_BUTTON_PRESSED(joybuse))
++            if (JOY_BUTTON_PRESSED(joybjump))
+             {
+-                // Simulate a 'N' keypress when Doom show a Y/N dialog with Use button.
++                // Doom DS Plus: B is the dedicated menu back/cancel button.
+                 if (messageToPrint && messageNeedsInput)
+                 {
+                     key = key_menu_abort;
+diff --git a/src/i_sdlsound.c b/src/i_sdlsound.c
+index e8f6608b..ad2bb592 100644
+--- a/src/i_sdlsound.c
++++ b/src/i_sdlsound.c
+@@ -44,7 +44,7 @@
+ // [crispy] values 3 and higher might reproduce DOOM.EXE more accurately,
+ // but 1 is closer to "use_libsamplerate = 0" which is the default in Choco
+ // and causes only a short delay at startup
+-int use_libsamplerate = 1;
++int use_libsamplerate = 0;

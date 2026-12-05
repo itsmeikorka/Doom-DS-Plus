@@ -1,0 +1,475 @@
+diff --git a/src/m_controls.h b/src/m_controls.h
+--- a/src/m_controls.h
++++ b/src/m_controls.h
+@@ -173,6 +173,8 @@ extern int joybprevweapon;
+ extern int joybnextweapon;
+ 
+ extern int joybmenu;
+ extern int joybautomap;
++extern int joybquicksave;
++extern int joybquickload;
+ 
+ extern int joybuseartifact;
+ extern int joybinvleft;
+diff --git a/src/m_controls.c b/src/m_controls.c
+--- a/src/m_controls.c
++++ b/src/m_controls.c
+@@ -232,6 +232,8 @@ int joybnextweapon = -1;
+ 
+ int joybmenu = -1;
+ int joybautomap = -1;
++int joybquicksave = -1;
++int joybquickload = -1;
+ 
+ int joybuseartifact = -1;
+ int joybinvleft = -1;
+@@ -279,6 +281,8 @@ void M_BindBaseControls(void)
+ 
+     M_BindIntVariable("joyb_menu_activate", &joybmenu);
+     M_BindIntVariable("joyb_toggle_automap", &joybautomap);
++    M_BindIntVariable("joyb_quicksave",     &joybquicksave);
++    M_BindIntVariable("joyb_quickload",     &joybquickload);
+ 
+     // Extra controls that are not in the Vanilla versions:
+diff --git a/src/m_config.c b/src/m_config.c
+--- a/src/m_config.c
++++ b/src/m_config.c
+@@ -1635,6 +1635,18 @@ static default_t extra_defaults_list[] =
+ 
+     CONFIG_VARIABLE_INT(joyb_toggle_automap),
+ 
++    //!
++    // Joystick virtual button to quick-save.
++    //
++
++    CONFIG_VARIABLE_INT(joyb_quicksave),
++
++    //!
++    // Joystick virtual button to quick-load.
++    //
++
++    CONFIG_VARIABLE_INT(joyb_quickload),
++
+     //!
+     // Joystick virtual button that cycles to the previous weapon.
+     //
+diff --git a/src/doom/d_englsh.h b/src/doom/d_englsh.h
+--- a/src/doom/d_englsh.h
++++ b/src/doom/d_englsh.h
+@@ -62,7 +62,7 @@
+ #define ENDGAME	"are you sure you want to end the game?\n\n"PRESSYN
+ 
+-#define DOSY		"(press y to quit.)" // [crispy] remove " to dos.)"
++#define DOSY		"(press A to quit.)"
+ 
+ #define DETAILHI	"High detail"
+ #define DETAILLO	"Low detail"
+diff --git a/src/i_video.c b/src/i_video.c
+--- a/src/i_video.c
++++ b/src/i_video.c
+@@ -702,13 +702,9 @@ static void I_SaveDoomDSScreenshots(void)
+ {
+     char timestamp[32];
+     char suffix[16];
+-    char upper[128];
+-    char lower[128];
+     char both[128];
+     time_t now = time(NULL);
+     struct tm *local = localtime(&now);
+     int sequence;
+-    boolean upper_ok;
+-    boolean lower_ok;
+     boolean both_ok;
+ 
+     M_MakeDirectory("screenshots");
+@@ -734,30 +730,19 @@ static void I_SaveDoomDSScreenshots(void)
+             M_snprintf(suffix, sizeof(suffix), "-%03d", sequence);
+         }
+ 
+-        M_snprintf(upper, sizeof(upper),
+-                   "screenshots/doomdsplus-%s%s-upper.png", timestamp, suffix);
+-        M_snprintf(lower, sizeof(lower),
+-                   "screenshots/doomdsplus-%s%s-lower.png", timestamp, suffix);
+         M_snprintf(both, sizeof(both),
+                    "screenshots/doomdsplus-%s%s-both.png", timestamp, suffix);
+-        if (!M_FileExists(upper) && !M_FileExists(lower)
+-         && !M_FileExists(both))
++        if (!M_FileExists(both))
+         {
+             break;
+         }
+     }
+ 
+-    upper_ok = I_WriteDoomDSPNG(upper, ds_capture_upper);
+-    lower_ok = I_WriteDoomDSPNG(lower, ds_capture_lower);
+     both_ok = I_WriteDoomDSPNG(both, ds_capture_both);
+ 
+-    if (upper_ok && lower_ok && both_ok)
++    if (both_ok)
+     {
+-        printf("Doom DS Plus screenshot saved: %s, %s, %s\n",
+-               upper, lower, both);
++        printf("Doom DS Plus combined screenshot saved: %s\n", both);
+     }
+     else
+     {
+-        printf("Doom DS Plus screenshot ERROR: upper=%d lower=%d both=%d\n",
+-               upper_ok, lower_ok, both_ok);
++        printf("Doom DS Plus combined screenshot ERROR: %s\n", both);
+     }
+ }
+diff --git a/src/doom/m_menu.c b/src/doom/m_menu.c
+--- a/src/doom/m_menu.c
++++ b/src/doom/m_menu.c
+@@ -223,6 +223,7 @@ static void M_EndGame(int choice);
+ static void M_ReadThis(int choice);
+ static void M_ReadThis2(int choice);
+ static void M_QuitDOOM(int choice);
++static void M_Controls(int choice);
+ 
+ static void M_ChangeMessages(int choice);
+ static void M_ChangeSensitivity(int choice);
+@@ -248,6 +249,8 @@ static void M_DrawNewGame(void);
+ static void M_DrawEpisode(void);
+ static void M_DrawOptions(void);
++static void M_DrawControls1(void);
++static void M_DrawControls2(void);
+ static void M_DrawMouse(void); // [crispy] mouse sensitivity menu
+ static void M_DrawSound(void);
+ static void M_DrawLoad(void);
+@@ -396,6 +399,7 @@ enum
+     detail,
+     soundvol,
+     crispness, // [crispy] Crispness menu
++    controls,
+     opt_end
+ } options_e;
+@@ -405,7 +409,8 @@ menuitem_t OptionsMenu[]=
+     {3,"M_DETAIL",	M_ChangeDetail,'g', "Graphic Detail: "},
+     {1,"M_SVOL",	M_Sound,'s', "Sound Volume"},
+-    {1,"M_CRISPY",	M_CrispnessCur,'c', "Crispness"} // [crispy] Crispness menu
++    {1,"M_CRISPY",	M_CrispnessCur,'c', "Crispness"}, // [crispy] Crispness menu
++    {1,"",		M_Controls,'c', "Controls"}
+ };
+@@ -420,6 +425,91 @@ menu_t  OptionsDef =
+     0
+ };
+ 
++enum
++{
++    controls1_fire,
++    controls1_use,
++    controls1_run,
++    controls1_turnleft,
++    controls1_turnright,
++    controls1_next,
++    controls1_end
++};
++
++enum
++{
++    controls2_prevweapon,
++    controls2_nextweapon,
++    controls2_quicksave,
++    controls2_quickload,
++    controls2_reset,
++    controls2_prev,
++    controls2_end
++};
++
++static void M_ChangeControlBinding(int choice);
++static void M_ResetControlBindings(int choice);
++static void M_ControlsNext(int choice);
++static void M_ControlsPrev(int choice);
++
++static menuitem_t Controls1Menu[] =
++{
++    {3,"", M_ChangeControlBinding,'f'},
++    {3,"", M_ChangeControlBinding,'u'},
++    {3,"", M_ChangeControlBinding,'r'},
++    {3,"", M_ChangeControlBinding,'l'},
++    {3,"", M_ChangeControlBinding,'r'},
++    {1,"", M_ControlsNext,'n'},
++};
++
++static menu_t Controls1Def =
++{
++    controls1_end,
++    &OptionsDef,
++    Controls1Menu,
++    M_DrawControls1,
++    52, 42,
++    0
++};
++
++static menuitem_t Controls2Menu[] =
++{
++    {3,"", M_ChangeControlBinding,'p'},
++    {3,"", M_ChangeControlBinding,'n'},
++    {3,"", M_ChangeControlBinding,'s'},
++    {3,"", M_ChangeControlBinding,'l'},
++    {1,"", M_ResetControlBindings,'r'},
++    {1,"", M_ControlsPrev,'p'},
++};
++
++static menu_t Controls2Def =
++{
++    controls2_end,
++    &Controls1Def,
++    Controls2Menu,
++    M_DrawControls2,
++    52, 42,
++    0
++};
++
++static int *DoomDSControlBinding(void)
++{
++    if (currentMenu == &Controls1Def)
++    {
++        static int *bindings[] =
++        {
++            &joybfire, &joybuse, &joybspeed,
++            &joybstrafeleft, &joybstraferight
++        };
++
++        return itemOn < arrlen(bindings) ? bindings[itemOn] : NULL;
++    }
++    else if (currentMenu == &Controls2Def)
++    {
++        static int *bindings[] =
++        {
++            &joybprevweapon, &joybnextweapon,
++            &joybquicksave, &joybquickload
++        };
++
++        return itemOn < arrlen(bindings) ? bindings[itemOn] : NULL;
++    }
++
++    return NULL;
++}
++
+ // [crispy] mouse sensitivity menu
+ enum
+ {
+@@ -1432,6 +1522,184 @@ void M_DrawOptions(void)
+ 
+ }
+ 
++static const int doomds_control_buttons[] =
++{
++    -1, 0, 11, 2, 1, 5, 6, 3, 4
++};
++
++static const char *DoomDSControlButtonName(int binding)
++{
++    static const char *names[] =
++    {
++        "None", "X", "Y", "A", "B", "L1", "R1", "L2", "R2"
++    };
++    int i;
++
++    for (i = 0; i < arrlen(doomds_control_buttons); ++i)
++    {
++        if (doomds_control_buttons[i] == binding)
++        {
++            return names[i];
++        }
++    }
++
++    return "None";
++}
++
++static void DoomDSClearControlConflict(int *selected, int binding)
++{
++    int *bindings[] =
++    {
++        &joybfire, &joybuse, &joybspeed,
++        &joybstrafeleft, &joybstraferight,
++        &joybprevweapon, &joybnextweapon,
++        &joybquicksave, &joybquickload
++    };
++    int i;
++
++    if (binding < 0)
++    {
++        return;
++    }
++
++    for (i = 0; i < arrlen(bindings); ++i)
++    {
++        if (bindings[i] != selected && *bindings[i] == binding)
++        {
++            *bindings[i] = -1;
++        }
++    }
++}
++
++static void M_ChangeControlBinding(int choice)
++{
++    int *binding = DoomDSControlBinding();
++    int i;
++
++    if (binding == NULL)
++    {
++        return;
++    }
++
++    for (i = 0; i < arrlen(doomds_control_buttons); ++i)
++    {
++        if (doomds_control_buttons[i] == *binding)
++        {
++            break;
++        }
++    }
++
++    if (i == arrlen(doomds_control_buttons))
++    {
++        i = 0;
++    }
++
++    if (choice == 0)
++    {
++        i = (i + arrlen(doomds_control_buttons) - 1)
++          % arrlen(doomds_control_buttons);
++    }
++    else
++    {
++        i = (i + 1) % arrlen(doomds_control_buttons);
++    }
++
++    *binding = doomds_control_buttons[i];
++    DoomDSClearControlConflict(binding, *binding);
++}
++
++static void M_ResetControlBindings(int choice)
++{
++    (void) choice;
++    joybfire = 0;
++    joybuse = 2;
++    joybspeed = 1;
++    joybstrafeleft = 3;
++    joybstraferight = 4;
++    joybprevweapon = -1;
++    joybnextweapon = -1;
++    joybquicksave = -1;
++    joybquickload = -1;
++}
++
++static void M_Controls(int choice)
++{
++    (void) choice;
++    M_SetupNextMenu(&Controls1Def);
++}
++
++static void M_ControlsNext(int choice)
++{
++    (void) choice;
++    M_SetupNextMenu(&Controls2Def);
++}
++
++static void M_ControlsPrev(int choice)
++{
++    (void) choice;
++    M_SetupNextMenu(&Controls1Def);
++}
++
++static void DoomDSDrawControlRow(int row, const char *label, int binding)
++{
++    int y = Controls1Def.y + LINEHEIGHT * row
++          + 8 - M_StringHeight(label) / 2;
++
++    M_WriteText(Controls1Def.x, y, label);
++    M_WriteText(238, y, DoomDSControlButtonName(binding));
++}
++
++static void M_DrawControls1(void)
++{
++    M_WriteText(104, 14, "CONTROLS 1/2");
++    DoomDSDrawControlRow(controls1_fire, "Fire", joybfire);
++    DoomDSDrawControlRow(controls1_use, "Use / Open", joybuse);
++    DoomDSDrawControlRow(controls1_run, "Run", joybspeed);
++    DoomDSDrawControlRow(controls1_turnleft, "Turn Left", joybstrafeleft);
++    DoomDSDrawControlRow(controls1_turnright, "Turn Right", joybstraferight);
++    M_WriteText(Controls1Def.x, Controls1Def.y + LINEHEIGHT * controls1_next,
++                "Next Page >");
++    M_WriteText(45, 154, "START: Menu   SELECT: Map Zoom");
++    M_WriteText(53, 174, "A/Right: Change   B: Back");
++}
++
++static void M_DrawControls2(void)
++{
++    M_WriteText(104, 14, "CONTROLS 2/2");
++    DoomDSDrawControlRow(controls2_prevweapon, "Previous Weapon",
++                         joybprevweapon);
++    DoomDSDrawControlRow(controls2_nextweapon, "Next Weapon",
++                         joybnextweapon);
++    DoomDSDrawControlRow(controls2_quicksave, "Quick Save",
++                         joybquicksave);
++    DoomDSDrawControlRow(controls2_quickload, "Quick Load",
++                         joybquickload);
++    M_WriteText(Controls2Def.x,
++                Controls2Def.y + LINEHEIGHT * controls2_reset,
++                "Reset Defaults");
++    M_WriteText(Controls2Def.x,
++                Controls2Def.y + LINEHEIGHT * controls2_prev,
++                "< Previous Page");
++    M_WriteText(45, 154, "START: Menu   SELECT: Map Zoom");
++    M_WriteText(53, 174, "A/Right: Change   B: Back");
++}
++
+ // [crispy] mouse sensitivity menu
+ static void M_DrawMouse(void)
+ {
+@@ -2287,6 +2555,7 @@ boolean M_Responder (event_t* ev)
+     static  int     mousex = 0;
+     static  int     lastx = 0;
++    static  int     doomds_last_joybuttons = 0;
+     boolean mousextobutton = false;
+     int dir;
+@@ -2319,5 +2588,28 @@ boolean M_Responder (event_t* ev)
+     if (ev->type == ev_joystick)
+     {
++        const int pressed = ev->data1 & ~doomds_last_joybuttons;
++
++        doomds_last_joybuttons = ev->data1;
++
++        if (!menuactive && !messageToPrint
++         && joybquicksave >= 0
++         && (pressed & (1u << joybquicksave)) != 0)
++        {
++            S_StartSoundOptional(NULL, sfx_mnuopn, sfx_swtchn);
++            M_QuickSave();
++            return true;
++        }
++
++        if (!menuactive && !messageToPrint
++         && joybquickload >= 0
++         && (pressed & (1u << joybquickload)) != 0)
++        {
++            S_StartSoundOptional(NULL, sfx_mnuopn, sfx_swtchn);
++            M_QuickLoad();
++            return true;
++        }
++
+         // Simulate key presses from joystick events to interact with the menu.
+ 
+         if (menuactive)
+@@ -2357,6 +2649,8 @@ boolean M_Responder (event_t* ev)
+ #define JOY_BUTTON_MAPPED(x) ((x) >= 0)
+ #define JOY_BUTTON_PRESSED(x) (JOY_BUTTON_MAPPED(x) && (ev->data1 & (1 << (x))) != 0)
+ 
+-            if (JOY_BUTTON_PRESSED(joybuse))
++            // Keep physical Nintendo A/B fixed for menu navigation even when
++            // the corresponding gameplay actions are remapped.
++            if (JOY_BUTTON_PRESSED(2)) // physical A
+             {
+                 // Doom DS Plus: physical A confirms and selects in menus.
+@@ -2381,7 +2675,7 @@ boolean M_Responder (event_t* ev)
+                 }
+                 joywait = I_GetTime() + 5;
+             }
+-            if (JOY_BUTTON_PRESSED(joybspeed))
++            if (JOY_BUTTON_PRESSED(1)) // physical B
+             {
+                 // Doom DS Plus: physical B is run in-game and back in menus.
+                 if (messageToPrint && messageNeedsInput)
