@@ -64,6 +64,13 @@ The project is distributed as a patch set against Crispy Doom commit [`84fa41b`]
 
 The release page also provides a corresponding source archive containing the exact upstream snapshot, all Doom DS Plus patches, the patch application script and the GPL license.
 
+## Acknowledgements
+
+- [Crispy Doom](https://github.com/fabiangreffrath/crispy-doom) by Fabian Greffrath and contributors — the direct upstream source port.
+- [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) contributors — the upstream engine foundation.
+- [id Software](https://github.com/id-Software/DOOM) — the original Doom engine and source release.
+- [SDL](https://github.com/libsdl-org/SDL) and [SDL_mixer](https://github.com/libsdl-org/SDL_mixer) contributors — platform, input, video and audio libraries.
+
 ## License
 
 Crispy Doom and the Doom DS Plus modifications are distributed under **GPL-2.0-or-later**. See [LICENSE.md](LICENSE.md).
