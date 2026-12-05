@@ -2,6 +2,10 @@
 
 Doom DS Plus is a native dual-screen adaptation of **The Ultimate Doom** for the **Anbernic RG DS Plus** running **BananaOS**. It is based on [Crispy Doom 7.0.0](https://github.com/fabiangreffrath/crispy-doom).
 
+<p align="center">
+  <img src="assets/doom-ds-plus-rgds.png" alt="Doom DS Plus running on the Anbernic RG DS Plus" width="800">
+</p>
+
 ## Features
 
 - Full-screen gameplay on the upper display.
